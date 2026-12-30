@@ -1,0 +1,5 @@
+# Non-app files excluded from Vercel deployment
+tests
+README.md
+.vscode
+.DS_Store

@@ -1,0 +1,26 @@
+{
+  "type": "daily",
+  "id": "daily-YYYY-MM-DD-v1",
+  "date": "YYYY-MM-DD",
+  "title": "Paket Harian YYYY-MM-DD · 70 Soal Orisinal",
+  "note": "Paket latihan orisinal. Bukan soal resmi atau bocoran SNPMB.",
+  "questions": [
+    {
+      "id": "PU-YYYYMMDD-001",
+      "subject": "PU",
+      "level": "Menengah",
+      "context": "Stimulus atau konteks soal. Gunakan string kosong jika tidak diperlukan.",
+      "prompt": "Tulis pertanyaan secara jelas.",
+      "options": ["Pilihan A", "Pilihan B", "Pilihan C", "Pilihan D"],
+      "answer": 0,
+      "explanation": "Jelaskan cara berpikir dan langkah penyelesaian.",
+      "whyWrong": [
+        "Tandai tepat untuk pilihan yang benar.",
+        "Jelaskan mengapa pilihan ini salah.",
+        "Jelaskan mengapa pilihan ini salah.",
+        "Jelaskan mengapa pilihan ini salah."
+      ],
+      "skill": "Konsep atau keterampilan yang diuji"
+    }
+  ]
+}
