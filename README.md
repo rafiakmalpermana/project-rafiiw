@@ -15,7 +15,7 @@ python -m http.server 8000
 Buka <http://localhost:8000> di browser.
 
 > [!IMPORTANT]
-> Jangan membuka `index.html` langsung lewat `file://`. Impor JSON dan embed YouTube di Study Radio butuh server lokal (HTTP Referer) supaya berjalan normal.
+> Jangan membuka `index.html` langsung lewat `file://`. Impor JSON dan embed YouTube di Study Radio butuh server lokal (HTTP Referer) supaya berjalan normal. Saat dijalankan di server statis lokal (`Live Server` / `http.server`), penyimpanan berjalan menggunakan `localStorage`; fitur **Cloud Sync** (`/api/sync`) aktif otomatis saat sudah di-deploy ke Vercel.
 
 ## Fitur
 
@@ -28,7 +28,8 @@ Buka <http://localhost:8000> di browser.
 | **Study Radio** | Filter dan favoritkan musik, tambah track sendiri, putar lewat mini-player yang bisa diperkecil tanpa memutus audio |
 | **Learning Library** | Saring materi belajar dari YouTube |
 | **Maskot Pira** | Teman interaktif yang bereaksi terhadap aktivitas belajarmu |
-| **Backup** | Ekspor dan impor seluruh data dalam bentuk JSON |
+| **Cloud Sync** | Sinkronkan seluruh progres otomatis antara HP dan laptop lewat 1 kode PIN rahasia tanpa perlu buat akun |
+| **Backup** | Ekspor dan impor seluruh data secara manual dalam bentuk file JSON |
 
 ## Tema Lavender Garden
 
@@ -102,12 +103,14 @@ pira-otw-itebeh/
 ├── question-pack-template.json
 ├── vercel.json
 ├── .vercelignore
+├── api/
+│   └── sync.js            # Vercel Serverless Function untuk Cloud Sync (Upstash Redis)
 ├── css/
 │   └── style.css
 ├── js/
 │   ├── data.js            # 7 subtes, target, tryout bawaan, sumber belajar, radio, milestone
 │   ├── question-bank.js   # paket awal 70 soal
-│   ├── storage.js         # localStorage, migrasi, ekspor & impor backup
+│   ├── storage.js         # localStorage, migrasi, ekspor/impor backup, dan mesin Cloud Sync
 │   ├── planner.js         # tanggal ujian, fokus mingguan, checklist, target
 │   ├── practice.js        # validasi paket, sesi latihan, CRUD soal, review, riwayat
 │   ├── analytics.js       # akurasi, durasi, riwayat, tren
@@ -120,10 +123,15 @@ pira-otw-itebeh/
 
 ## Penyimpanan dan privasi
 
-Progres, soal custom, dan jadwal tryout disimpan di `localStorage` perangkatmu. Tidak ada akun, backend, atau sinkronisasi cloud otomatis.
+Aplikasi ini menggunakan arsitektur **local-first** yang dipadukan dengan **Cloud Sync opsional** khusus pemakaian pribadi:
+
+- **Penyimpanan lokal (`localStorage`):** Seluruh progres (checklist, riwayat latihan, antrean review, soal custom, jadwal tryout, dan favorit Study Radio) langsung disimpan instan di browser perangkatmu. Aplikasi tetap responsif, bisa dipakai offline, dan tetap berjalan normal meski Cloud Sync tidak diaktifkan.
+- **Cloud Sync (HP ↔ Laptop):** Berjalan lewat Vercel Serverless Function (`/api/sync`) yang terhubung ke **Upstash Redis** dan dilindungi oleh `SYNC_PIN`. Cukup masukkan PIN **sekali per perangkat/browser** di bagian **07 / Data & Backup**—tanpa daftar akun.
+- **Sinkronisasi otomatis & proteksi konflik:** Setiap perubahan otomatis diunggah ke cloud setelah jeda ~1,2 detik. Saat web dibuka kembali atau berpindah tab di perangkat lain, data terbaru langsung ditarik otomatis. Server membandingkan stempel waktu (`lastUpdated`) agar perangkat dengan data lama tidak menimpa progres yang lebih baru.
+- **Privasi akses publik:** Karena `SYNC_PIN` diverifikasi di server, pengunjung lain yang membuka tautan publikmu tidak bisa melihat maupun mengubah data cloud milikmu—mereka hanya memakai `localStorage` di browser masing-masing.
 
 > [!WARNING]
-> Ekspor backup secara berkala, terutama sebelum ganti perangkat. Mengimpor backup akan **mengganti** data lokal setelah konfirmasi.
+> Tetap ekspor backup JSON secara berkala sebagai cadangan. Mengimpor backup akan **mengganti** data lokal (dan ikut memperbarui data cloud jika Cloud Sync sedang aktif) setelah konfirmasi.
 
 ## Pengujian
 
@@ -133,16 +141,16 @@ Smoke test untuk memeriksa struktur paket soal, subtes, dan penyimpanan (butuh N
 node tests/smoke-test.js
 ```
 
-Cek sintaks semua file JavaScript:
+Cek sintaks semua file JavaScript (termasuk endpoint serverless `api/sync.js`):
 
 ```bash
 # Bash / macOS / Linux
-for file in js/*.js tests/*.js; do node --check "$file"; done
+for file in api/*.js js/*.js tests/*.js; do node --check "$file"; done
 ```
 
 ```powershell
 # Windows PowerShell
-Get-ChildItem js/*.js, tests/*.js | ForEach-Object { node --check $_.FullName }
+Get-ChildItem api/*.js, js/*.js, tests/*.js | ForEach-Object { node --check $_.FullName }
 ```
 
 ## Deploy ke Vercel
@@ -151,6 +159,14 @@ Get-ChildItem js/*.js, tests/*.js | ForEach-Object { node --check $_.FullName }
 2. Di dashboard Vercel, pilih **Add New Project**, lalu impor repository.
 3. Pilih Application Preset **Other**, kosongkan **Build Command**, dan arahkan **Root Directory** ke folder berisi `index.html` (`./`).
 4. Klik **Deploy**. Setiap push ke branch `main` akan memicu deploy ulang.
+
+### Mengaktifkan Cloud Sync di Vercel
+
+1. Buka tab **Storage** di dashboard Vercel → **Create Database** → pilih **Upstash for Redis**.
+2. Pilih paket **Free**, atur **Primary Region** ke **Singapore**, biarkan **Eviction** dan **Auto Upgrade** dalam posisi **OFF**, lalu hubungkan (**Connect**) ke proyekmu. Langkah ini otomatis menambahkan `KV_REST_API_URL` dan `KV_REST_API_TOKEN` (atau `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`).
+3. Masuk ke **Settings → Environment Variables** di halaman proyek, klik **Add Environment Variable**, pilih tipe **Secret**, isi key `SYNC_PIN` dengan kode rahasia pilihanmu, centang semua environment (*Production*, *Preview*, *Development*), lalu **Save**.
+4. Lakukan *push* baru atau klik **Redeploy** pada tab **Deployments** agar variabel terbaca.
+5. Buka web live di perangkat yang progresnya paling lengkap terlebih dahulu → gulir ke **07 / Data & Backup** → masukkan `SYNC_PIN` pada kartu **Cloud Sync (HP ↔ Laptop)** → klik **Sambungkan Cloud Sync**. Ulangi di perangkat kedua untuk langsung menarik progresnya.
 
 Konfigurasi yang sudah disiapkan:
 
