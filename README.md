@@ -15,7 +15,7 @@ python -m http.server 8000
 Buka <http://localhost:8000> di browser.
 
 > [!IMPORTANT]
-> Jangan membuka `index.html` langsung lewat `file://`. Impor JSON dan embed YouTube di Study Radio butuh server lokal (HTTP Referer) supaya berjalan normal. Saat dijalankan di server statis lokal (`Live Server` / `http.server`), penyimpanan berjalan menggunakan `localStorage`; fitur **Cloud Sync** (`/api/sync`) aktif otomatis saat sudah di-deploy ke Vercel.
+> Jangan membuka `index.html` langsung lewat `file://`. Impor JSON dan embed YouTube di Study Radio butuh server lokal (HTTP Referer) supaya berjalan normal. Saat dijalankan di server statis lokal (`Live Server` / `http.server`), kamu bisa memilih **Lanjut tanpa akun (Mode Tamu)** dengan penyimpanan `localStorage`; fitur **Login** (`/api/auth`) dan **Cloud Sync** (`/api/sync`) aktif otomatis saat sudah di-deploy ke Vercel.
 
 ## Fitur
 
@@ -28,12 +28,12 @@ Buka <http://localhost:8000> di browser.
 | **Study Radio** | Filter dan favoritkan musik, tambah track sendiri, putar lewat mini-player yang bisa diperkecil tanpa memutus audio |
 | **Learning Library** | Saring materi belajar dari YouTube |
 | **Maskot Pira** | Teman interaktif yang bereaksi terhadap aktivitas belajarmu |
-| **Cloud Sync** | Sinkronkan seluruh progres otomatis antara HP dan laptop lewat 1 kode PIN rahasia tanpa perlu buat akun |
+| **Login & Cloud Sync** | Masuk dengan akun pribadi untuk menyinkronkan progres otomatis antara HP dan laptop, lengkap dengan ubah username/password dan opsi Mode Tamu |
 | **Backup** | Ekspor dan impor seluruh data secara manual dalam bentuk file JSON |
 
 ## Tema Lavender Garden
 
-Palet lavender, plum lembut, dusty rose, warm butter, sage, dan beige di atas warna kertas `#d9cbe1`. Dilengkapi logo monogram SVG (senada dengan favicon), latar dot-journal, ambient glow, dan pola sparkle ringan bergaya alat tulis.
+Palet lavender, plum lembut, dusty rose, warm butter, sage, dan beige di atas warna kertas `#d9cbe1`. Dilengkapi logo monogram SVG (senada antara header, favicon, dan gerbang login), latar dot-journal, ambient glow, dan pola sparkle ringan bergaya alat tulis.
 
 **Running text pengingat** di bagian atas merangkai quote harian, status checklist, hitung mundur UTBK, soal review yang jatuh tempo, dan tryout terdekat. Ticker berhenti saat di-hover atau difokuskan.
 
@@ -46,9 +46,9 @@ Semua animasi memakai CSS3 dan `requestAnimationFrame`, tanpa library eksternal.
 
 | Prinsip | Penerapan |
 | :--- | :--- |
-| Ease-out | 150 sampai 250 ms |
-| Exit animation | 120 sampai 150 ms |
-| Morph | Mini-player dan tombol status |
+| Ease-out | 150 sampai 250 ms (termasuk buka laci lipat Ubah Akun) |
+| Exit animation | 120 sampai 150 ms (termasuk tutup gerbang login & laci lipat) |
+| Morph | Mini-player, tab toggle, dan tombol status |
 | Rolling numbers | Skor dan countdown |
 | Stagger | 30 ms pada daftar filter, nonaktif di Practice Arena agar pindah soal tetap instan |
 | Reduced motion | Mendukung penuh `prefers-reduced-motion: reduce` |
@@ -104,13 +104,16 @@ pira-otw-itebeh/
 ├── vercel.json
 ├── .vercelignore
 ├── api/
+│   ├── auth.js            # Vercel Serverless Function untuk Login, Sesi HttpOnly, & Ubah Akun
 │   └── sync.js            # Vercel Serverless Function untuk Cloud Sync (Upstash Redis)
 ├── css/
-│   └── style.css
+│   ├── style.css
+│   └── auth.css           # Gerbang login Lavender Garden, laci lipat Ubah Akun, & chip header
 ├── js/
 │   ├── data.js            # 7 subtes, target, tryout bawaan, sumber belajar, radio, milestone
 │   ├── question-bank.js   # paket awal 70 soal
-│   ├── storage.js         # localStorage, migrasi, ekspor/impor backup, dan mesin Cloud Sync
+│   ├── storage.js         # localStorage terisolasi per akun, migrasi, backup, & mesin Cloud Sync
+│   ├── auth.js            # gerbang login, optimistic session boot, ubah akun, & kartu status sync
 │   ├── planner.js         # tanggal ujian, fokus mingguan, checklist, target
 │   ├── practice.js        # validasi paket, sesi latihan, CRUD soal, review, riwayat
 │   ├── analytics.js       # akurasi, durasi, riwayat, tren
@@ -121,17 +124,19 @@ pira-otw-itebeh/
     └── smoke-test.js
 ```
 
-## Penyimpanan dan privasi
+## Penyimpanan, autentikasi, dan privasi
 
-Aplikasi ini menggunakan arsitektur **local-first** yang dipadukan dengan **Cloud Sync opsional** khusus pemakaian pribadi:
+Aplikasi ini menggunakan arsitektur **local-first** yang dipadukan dengan **Login Pribadi (Single-User)** dan **Cloud Sync otomatis**:
 
-- **Penyimpanan lokal (`localStorage`):** Seluruh progres (checklist, riwayat latihan, antrean review, soal custom, jadwal tryout, dan favorit Study Radio) langsung disimpan instan di browser perangkatmu. Aplikasi tetap responsif, bisa dipakai offline, dan tetap berjalan normal meski Cloud Sync tidak diaktifkan.
-- **Cloud Sync (HP ↔ Laptop):** Berjalan lewat Vercel Serverless Function (`/api/sync`) yang terhubung ke **Upstash Redis** dan dilindungi oleh `SYNC_PIN`. Cukup masukkan PIN **sekali per perangkat/browser** di bagian **07 / Data & Backup**—tanpa daftar akun.
-- **Sinkronisasi otomatis & proteksi konflik:** Setiap perubahan otomatis diunggah ke cloud setelah jeda ~1,2 detik. Saat web dibuka kembali atau berpindah tab di perangkat lain, data terbaru langsung ditarik otomatis. Server membandingkan stempel waktu (`lastUpdated`) agar perangkat dengan data lama tidak menimpa progres yang lebih baru.
-- **Privasi akses publik:** Karena `SYNC_PIN` diverifikasi di server, pengunjung lain yang membuka tautan publikmu tidak bisa melihat maupun mengubah data cloud milikmu—mereka hanya memakai `localStorage` di browser masing-masing.
+- **Penyimpanan lokal (`localStorage`):** Seluruh progres (checklist, riwayat latihan, antrean review, soal custom, jadwal tryout, dan favorit Study Radio) langsung disimpan instan di browser perangkatmu dan diisolasi per akun (`pira-otw-itebeh:v2:<username>` atau `:guest` untuk Mode Tamu). Aplikasi tetap responsif dan bisa dipakai secara offline.
+- **Autentikasi aman (`/api/auth`):** Mode akun pribadi tanpa pendaftaran publik. Password di-hash menggunakan `crypto.scryptSync` + *salt* acak 16 byte dan diverifikasi dengan `crypto.timingSafeEqual`. Sesi login berlaku 30 hari melalui cookie `HttpOnly` bertanda tangan **HMAC-SHA256** (`SameSite=Lax`, otomatis `Secure` di HTTPS).
+- **Ubah Username & Password langsung di web:** Tersedia lewat tab **Ubah Akun** (dengan konsep laci lipat *Collapsible Drawer* untuk **Ubah Username** dan **Ubah Password**) di gerbang login maupun tombol di **07 / Data & Backup**. Mengubah username otomatis memigrasikan data progres di cloud dan `localStorage` tanpa hilang, serta menghanguskan sesi lama di perangkat lain (`credVersion`).
+- **Optimistic Session Boot:** Saat halaman di-reload dalam kondisi sudah login, dashboard langsung tampil mulus tanpa kedipan halaman masuk sementara verifikasi cookie sesi berjalan diam-diam di belakang layar.
+- **Cloud Sync otomatis & proteksi konflik (`/api/sync`):** Begitu login, setiap perubahan otomatis diunggah ke **Upstash Redis** setelah jeda ~1,2 detik. Saat web dibuka kembali atau berpindah tab di perangkat lain, data terbaru langsung ditarik otomatis dengan proteksi stempel waktu (`lastUpdated` / `409 Conflict`).
+- **Privasi akses publik:** Pengunjung lain yang membuka tautan publikmu tidak bisa mengakses data cloud milikmu—mereka hanya dapat mencoba lewat **Mode Tamu** di `localStorage` perangkat masing-masing.
 
 > [!WARNING]
-> Tetap ekspor backup JSON secara berkala sebagai cadangan. Mengimpor backup akan **mengganti** data lokal (dan ikut memperbarui data cloud jika Cloud Sync sedang aktif) setelah konfirmasi.
+> Tetap ekspor backup JSON secara berkala sebagai cadangan. Mengimpor backup akan **mengganti** data lokal (dan ikut memperbarui data cloud jika sedang login) setelah konfirmasi.
 
 ## Pengujian
 
@@ -141,7 +146,7 @@ Smoke test untuk memeriksa struktur paket soal, subtes, dan penyimpanan (butuh N
 node tests/smoke-test.js
 ```
 
-Cek sintaks semua file JavaScript (termasuk endpoint serverless `api/sync.js`):
+Cek sintaks semua file JavaScript (termasuk endpoint serverless `api/auth.js` dan `api/sync.js`):
 
 ```bash
 # Bash / macOS / Linux
@@ -160,19 +165,34 @@ Get-ChildItem api/*.js, js/*.js, tests/*.js | ForEach-Object { node --check $_.F
 3. Pilih Application Preset **Other**, kosongkan **Build Command**, dan arahkan **Root Directory** ke folder berisi `index.html` (`./`).
 4. Klik **Deploy**. Setiap push ke branch `main` akan memicu deploy ulang.
 
-### Mengaktifkan Cloud Sync di Vercel
+### Mengaktifkan Login & Cloud Sync di Vercel
 
 1. Buka tab **Storage** di dashboard Vercel → **Create Database** → pilih **Upstash for Redis**.
 2. Pilih paket **Free**, atur **Primary Region** ke **Singapore**, biarkan **Eviction** dan **Auto Upgrade** dalam posisi **OFF**, lalu hubungkan (**Connect**) ke proyekmu. Langkah ini otomatis menambahkan `KV_REST_API_URL` dan `KV_REST_API_TOKEN` (atau `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`).
-3. Masuk ke **Settings → Environment Variables** di halaman proyek, klik **Add Environment Variable**, pilih tipe **Secret**, isi key `SYNC_PIN` dengan kode rahasia pilihanmu, centang semua environment (*Production*, *Preview*, *Development*), lalu **Save**.
-4. Lakukan *push* baru atau klik **Redeploy** pada tab **Deployments** agar variabel terbaca.
-5. Buka web live di perangkat yang progresnya paling lengkap terlebih dahulu → gulir ke **07 / Data & Backup** → masukkan `SYNC_PIN` pada kartu **Cloud Sync (HP ↔ Laptop)** → klik **Sambungkan Cloud Sync**. Ulangi di perangkat kedua untuk langsung menarik progresnya.
+3. Buat kunci rahasia acak untuk `AUTH_SECRET` lewat terminal:
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+4. Masuk ke **Settings → Environment Variables** di halaman proyek, lalu tambahkan variabel berikut (centang **Production**, **Preview**, dan **Development**):
+
+   | Key | Tipe | Keterangan |
+   | :--- | :--- | :--- |
+   | `AUTH_SECRET` | **Secret** | Kunci acak 64 karakter hex untuk menandatangani cookie sesi HMAC-SHA256 |
+   | `AUTH_PASSWORD` | **Secret** | Password awal untuk login |
+   | `AUTH_USERNAME` | Config | Username awal untuk login (tidak peka huruf besar/kecil) |
+   | `AUTH_DISPLAY_NAME` | Config *(opsional)* | Nama tampilan pada chip akun di header |
+
+5. Lakukan *push* baru atau klik **Redeploy** pada tab **Deployments** agar seluruh variabel terbaca.
+6. Buka web live di laptop dan HP → masuk dengan `AUTH_USERNAME` dan `AUTH_PASSWORD` → progres otomatis tersinkron ke cloud tanpa perlu memasukkan PIN terpisah.
+
+> [!NOTE]
+> **Reset jika lupa password:** Jika kamu pernah mengubah username/password lewat web lalu lupa, buka **Vercel → Storage → Upstash Redis → Browser / CLI** dan hapus key `pira-otw-itebeh:auth:credentials`. Login akan otomatis kembali memakai `AUTH_USERNAME` & `AUTH_PASSWORD` dari Environment Variables Vercel tanpa menghapus progres belajarmu.
 
 Konfigurasi yang sudah disiapkan:
 
 - `vercel.json` memasang header keamanan `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, dan `Permissions-Policy` di semua rute.
 - `.vercelignore` mengecualikan `tests/`, `README.md`, `.vscode`, dan `.DS_Store`.
-- `index.html` sudah memuat script Vercel Web Analytics (`/_vercel/insights/script.js`) dan meta Open Graph untuk preview tautan.
+- `index.html` sudah memuat script Vercel Web Analytics (`/_vercel/insights/script.js`), *head boot guard* anti-kedipan login, dan meta Open Graph untuk preview tautan.
 
 ## Catatan pengembangan
 
