@@ -5,18 +5,144 @@ const crypto = require('node:crypto');
 const COOKIE_NAME = 'pira_session';
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 hari
 const MAX_BODY_BYTES = 16 * 1024; // 16 KB
+const CREDENTIALS_REDIS_KEY = 'pira-otw-itebeh:auth:credentials';
+const STATE_REDIS_KEY_PREFIX = 'pira-otw-itebeh:state:v2:';
+const LEGACY_STATE_REDIS_KEY = 'pira-otw-itebeh:state:v2';
+const USERNAME_REGEX = /^[a-z0-9_.-]{3,24}$/;
 
 function normalizeUsername(value) {
   return String(value || '').trim().toLowerCase();
 }
 
-function getAuthConfig() {
+function defaultDisplayName(username) {
+  const clean = normalizeUsername(username);
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'Pira';
+}
+
+function getEnvAuthConfig() {
   const secret = (process.env.AUTH_SECRET || '').trim();
   const username = normalizeUsername(process.env.AUTH_USERNAME || '');
   const password = String(process.env.AUTH_PASSWORD || '');
   const rawDisplay = (process.env.AUTH_DISPLAY_NAME || '').trim();
-  const displayName = rawDisplay || (username ? username.charAt(0).toUpperCase() + username.slice(1) : 'Pira');
-  return { secret, username, password, displayName };
+  const displayName = rawDisplay || defaultDisplayName(username);
+  return { secret, username, password, rawDisplay, displayName };
+}
+
+function getRedisConfig() {
+  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+async function redisCommand(config, args) {
+  const response = await fetch(config.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(args)
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Upstash Redis error (${response.status}): ${errText.slice(0, 180)}`);
+  }
+
+  const data = await response.json();
+  if (data && data.error) {
+    throw new Error(`Upstash Redis command error: ${data.error}`);
+  }
+  return data ? data.result : null;
+}
+
+function parseStoredJson(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch (error) {
+      return null;
+    }
+  }
+  if (typeof raw === 'object') return raw;
+  return null;
+}
+
+async function loadActiveCredentials(envConfig, redisConfig) {
+  if (redisConfig && redisConfig.url && redisConfig.token) {
+    const raw = await redisCommand(redisConfig, ['GET', CREDENTIALS_REDIS_KEY]);
+    const stored = parseStoredJson(raw);
+    if (
+      stored &&
+      typeof stored.username === 'string' &&
+      stored.username.trim() &&
+      typeof stored.passwordHash === 'string' &&
+      stored.passwordHash.trim() &&
+      typeof stored.salt === 'string' &&
+      stored.salt.trim()
+    ) {
+      const cleanUser = normalizeUsername(stored.username);
+      return {
+        source: 'redis',
+        username: cleanUser,
+        displayName:
+          typeof stored.displayName === 'string' && stored.displayName.trim()
+            ? stored.displayName.trim()
+            : defaultDisplayName(cleanUser),
+        passwordHash: stored.passwordHash.trim(),
+        salt: stored.salt.trim(),
+        credVersion: Number.isInteger(stored.credVersion) && stored.credVersion >= 1 ? stored.credVersion : 1,
+        updatedAt: stored.updatedAt || null
+      };
+    }
+  }
+
+  if (!envConfig.username || !envConfig.password) {
+    return null;
+  }
+
+  return {
+    source: 'env',
+    username: envConfig.username,
+    displayName: envConfig.displayName,
+    password: envConfig.password,
+    credVersion: 0,
+    updatedAt: null
+  };
+}
+
+function hashPassword(plainPassword) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = crypto.scryptSync(String(plainPassword), salt, 64).toString('hex');
+  return { salt, passwordHash };
+}
+
+function safeCompareText(provided, expected) {
+  const a = crypto.createHash('sha256').update(String(provided)).digest();
+  const b = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function verifyPassword(providedPassword, activeCreds, secret) {
+  if (!activeCreds || typeof providedPassword !== 'string') return false;
+
+  if (activeCreds.source === 'redis') {
+    let expectedBuf;
+    try {
+      expectedBuf = Buffer.from(activeCreds.passwordHash, 'hex');
+    } catch (error) {
+      return false;
+    }
+    if (!expectedBuf.length) return false;
+    const derived = crypto.scryptSync(String(providedPassword), activeCreds.salt, expectedBuf.length);
+    return derived.length === expectedBuf.length && crypto.timingSafeEqual(derived, expectedBuf);
+  }
+
+  const salt = crypto.createHmac('sha256', secret).update('pira-otw-itebeh:pw-salt:v1').digest();
+  const a = crypto.scryptSync(String(providedPassword), salt, 32);
+  const b = crypto.scryptSync(String(activeCreds.password), salt, 32);
+  return crypto.timingSafeEqual(a, b);
 }
 
 function base64UrlEncode(input) {
@@ -36,8 +162,8 @@ function signSessionPayload(payload, secret) {
   return `${encodedPayload}.${base64UrlEncode(sig)}`;
 }
 
-function verifySessionToken(token, secret, expectedUsername) {
-  if (!token || !secret || typeof token !== 'string') return null;
+function verifySessionToken(token, secret, activeCreds) {
+  if (!token || !secret || !activeCreds || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encodedPayload, encodedSig] = parts;
@@ -65,13 +191,19 @@ function verifySessionToken(token, secret, expectedUsername) {
   if (!payload || typeof payload.u !== 'string' || !payload.exp || payload.exp <= now) {
     return null;
   }
-  if (expectedUsername && normalizeUsername(payload.u) !== normalizeUsername(expectedUsername)) {
+  if (normalizeUsername(payload.u) !== normalizeUsername(activeCreds.username)) {
+    return null;
+  }
+
+  const tokenCredVersion = Number(payload.cv) || 0;
+  const activeCredVersion = Number(activeCreds.credVersion) || 0;
+  if (tokenCredVersion !== activeCredVersion) {
     return null;
   }
 
   return {
-    username: normalizeUsername(payload.u),
-    displayName: typeof payload.n === 'string' && payload.n.trim() ? payload.n.trim() : payload.u
+    username: activeCreds.username,
+    displayName: activeCreds.displayName
   };
 }
 
@@ -115,17 +247,20 @@ function buildCookieHeader(req, value, maxAgeSeconds) {
   return attrs.join('; ');
 }
 
-function safeCompareText(provided, expected) {
-  const a = crypto.createHash('sha256').update(String(provided)).digest();
-  const b = crypto.createHash('sha256').update(String(expected)).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-function safeComparePassword(provided, expected, secret) {
-  const salt = crypto.createHmac('sha256', secret).update('pira-otw-itebeh:pw-salt:v1').digest();
-  const a = crypto.scryptSync(String(provided), salt, 32);
-  const b = crypto.scryptSync(String(expected), salt, 32);
-  return crypto.timingSafeEqual(a, b);
+function issueSessionCookie(req, res, secret, user, credVersion) {
+  const now = Math.floor(Date.now() / 1000);
+  const token = signSessionPayload(
+    {
+      u: user.username,
+      n: user.displayName,
+      cv: Number(credVersion) || 0,
+      iat: now,
+      exp: now + SESSION_MAX_AGE_SECONDS,
+      v: 2
+    },
+    secret
+  );
+  res.setHeader('Set-Cookie', buildCookieHeader(req, token, SESSION_MAX_AGE_SECONDS));
 }
 
 async function readRequestBody(req) {
@@ -147,6 +282,34 @@ async function readRequestBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+async function migrateUserCloudState(redisConfig, oldUsername, newUsername) {
+  const oldKey = `${STATE_REDIS_KEY_PREFIX}${oldUsername}`;
+  const newKey = `${STATE_REDIS_KEY_PREFIX}${newUsername}`;
+  if (oldKey === newKey) return false;
+
+  let sourceRaw = await redisCommand(redisConfig, ['GET', oldKey]);
+  let sourceRecord = parseStoredJson(sourceRaw);
+
+  if (!sourceRecord || !sourceRecord.state) {
+    const legacyRaw = await redisCommand(redisConfig, ['GET', LEGACY_STATE_REDIS_KEY]);
+    const legacyRecord = parseStoredJson(legacyRaw);
+    if (legacyRecord && legacyRecord.state) {
+      sourceRecord = legacyRecord;
+    }
+  }
+
+  if (!sourceRecord || !sourceRecord.state) return false;
+
+  const migratedRecord = Object.assign({}, sourceRecord, {
+    owner: newUsername,
+    migratedFrom: oldUsername,
+    migratedAt: new Date().toISOString()
+  });
+
+  await redisCommand(redisConfig, ['SET', newKey, JSON.stringify(migratedRecord)]);
+  return true;
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -161,12 +324,31 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ ok: false, error: 'Method tidak didukung.' });
   }
 
-  const config = getAuthConfig();
-  if (!config.secret || !config.username || !config.password) {
+  const envConfig = getEnvAuthConfig();
+  const redisConfig = getRedisConfig();
+
+  if (!envConfig.secret) {
+    return res.status(503).json({
+      ok: false,
+      error: 'Konfigurasi login belum lengkap di Vercel Environment Variables (AUTH_SECRET).'
+    });
+  }
+
+  let activeCreds;
+  try {
+    activeCreds = await loadActiveCredentials(envConfig, redisConfig);
+  } catch (error) {
+    console.error('[api/auth] loadActiveCredentials error:', error);
+    return res.status(500).json({
+      ok: false,
+      error: 'Gagal membaca konfigurasi akun dari penyimpanan cloud.'
+    });
+  }
+
+  if (!activeCreds) {
     const missing = [];
-    if (!config.username) missing.push('AUTH_USERNAME');
-    if (!config.password) missing.push('AUTH_PASSWORD');
-    if (!config.secret) missing.push('AUTH_SECRET');
+    if (!envConfig.username) missing.push('AUTH_USERNAME');
+    if (!envConfig.password) missing.push('AUTH_PASSWORD');
     return res.status(503).json({
       ok: false,
       error: `Konfigurasi login belum lengkap di Vercel Environment Variables (${missing.join(', ')}).`
@@ -175,7 +357,7 @@ module.exports = async function handler(req, res) {
 
   if (req.method === 'GET') {
     const cookies = parseCookies(req.headers && req.headers.cookie);
-    const user = verifySessionToken(cookies[COOKIE_NAME], config.secret, config.username);
+    const user = verifySessionToken(cookies[COOKIE_NAME], envConfig.secret, activeCreds);
     if (!user) {
       return res.status(200).json({
         ok: true,
@@ -188,8 +370,8 @@ module.exports = async function handler(req, res) {
       ok: true,
       authenticated: true,
       user: {
-        username: config.username,
-        displayName: config.displayName
+        username: activeCreds.username,
+        displayName: activeCreds.displayName
       },
       mode: 'single-user'
     });
@@ -219,44 +401,189 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  if (action !== 'login') {
-    return res.status(400).json({ ok: false, error: 'Aksi autentikasi tidak dikenal.' });
+  if (action === 'login') {
+    const providedUser = normalizeUsername(body && body.username);
+    const providedPass = String((body && body.password) || '');
+
+    if (!providedUser || !providedPass) {
+      return res.status(400).json({ ok: false, error: 'Username dan password wajib diisi.' });
+    }
+
+    const userMatches = safeCompareText(providedUser, activeCreds.username);
+    const passMatches = verifyPassword(providedPass, activeCreds, envConfig.secret);
+
+    if (!userMatches || !passMatches) {
+      return res.status(401).json({ ok: false, error: 'Username atau password salah.' });
+    }
+
+    issueSessionCookie(
+      req,
+      res,
+      envConfig.secret,
+      { username: activeCreds.username, displayName: activeCreds.displayName },
+      activeCreds.credVersion
+    );
+
+    return res.status(200).json({
+      ok: true,
+      authenticated: true,
+      user: {
+        username: activeCreds.username,
+        displayName: activeCreds.displayName
+      },
+      mode: 'single-user'
+    });
   }
 
-  const providedUser = normalizeUsername(body && body.username);
-  const providedPass = String((body && body.password) || '');
+  if (action === 'update_credentials') {
+    if (!redisConfig.url || !redisConfig.token) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Database Upstash Redis belum tersambung di Vercel Storage sehingga perubahan akun tidak dapat disimpan.'
+      });
+    }
 
-  if (!providedUser || !providedPass) {
-    return res.status(400).json({ ok: false, error: 'Username dan password wajib diisi.' });
+    const currentUsername = normalizeUsername(body && body.currentUsername);
+    const currentPassword = String((body && body.currentPassword) || '');
+    const rawNewUsername = String((body && body.newUsername) || '').trim();
+    const cleanNewUsername = rawNewUsername ? normalizeUsername(rawNewUsername) : '';
+    const newPassword = String((body && body.newPassword) || '');
+    const keepSession = Boolean(body && body.keepSession);
+
+    if (!currentUsername || !currentPassword) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Username dan password saat ini wajib diisi untuk verifikasi.'
+      });
+    }
+
+    const currentUserOk = safeCompareText(currentUsername, activeCreds.username);
+    const currentPassOk = verifyPassword(currentPassword, activeCreds, envConfig.secret);
+
+    if (!currentUserOk || !currentPassOk) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Username atau password saat ini salah.'
+      });
+    }
+
+    if (cleanNewUsername && !USERNAME_REGEX.test(cleanNewUsername)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Username baru harus 3–24 karakter dan hanya boleh huruf kecil, angka, titik (.), garis bawah (_), atau strip (-).'
+      });
+    }
+
+    if (newPassword && (newPassword.length < 6 || newPassword.length > 128)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Password baru harus terdiri dari 6 sampai 128 karakter.'
+      });
+    }
+
+    const wantsUsernameChange = Boolean(cleanNewUsername && cleanNewUsername !== activeCreds.username);
+    const wantsPasswordChange = Boolean(newPassword);
+
+    if (!wantsUsernameChange && !wantsPasswordChange) {
+      if (cleanNewUsername && cleanNewUsername === activeCreds.username) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Username baru sama dengan username saat ini. Masukkan username yang berbeda atau isi password baru.'
+        });
+      }
+      return res.status(400).json({
+        ok: false,
+        error: 'Isi minimal username baru atau password baru untuk menyimpan perubahan.'
+      });
+    }
+
+    if (wantsPasswordChange && !wantsUsernameChange && newPassword === currentPassword) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Password baru tidak boleh sama dengan password saat ini.'
+      });
+    }
+
+    const previousUsername = activeCreds.username;
+    const finalUsername = wantsUsernameChange ? cleanNewUsername : previousUsername;
+
+    const wasAutoDisplay =
+      !activeCreds.displayName ||
+      activeCreds.displayName.trim().toLowerCase() === previousUsername;
+    const finalDisplayName =
+      wantsUsernameChange && wasAutoDisplay
+        ? defaultDisplayName(finalUsername)
+        : activeCreds.displayName || defaultDisplayName(finalUsername);
+
+    let finalSalt;
+    let finalPasswordHash;
+
+    if (wantsPasswordChange) {
+      const hashed = hashPassword(newPassword);
+      finalSalt = hashed.salt;
+      finalPasswordHash = hashed.passwordHash;
+    } else if (activeCreds.source === 'redis') {
+      finalSalt = activeCreds.salt;
+      finalPasswordHash = activeCreds.passwordHash;
+    } else {
+      // Migrasi dari env Vercel ke hash scryptSync acak (tidak pernah simpan plaintext)
+      const hashed = hashPassword(currentPassword);
+      finalSalt = hashed.salt;
+      finalPasswordHash = hashed.passwordHash;
+    }
+
+    const nextCredVersion = (Number(activeCreds.credVersion) || 0) + 1;
+    const nextRecord = {
+      username: finalUsername,
+      displayName: finalDisplayName,
+      passwordHash: finalPasswordHash,
+      salt: finalSalt,
+      credVersion: nextCredVersion,
+      updatedAt: new Date().toISOString()
+    };
+
+    try {
+      // Migrasi data progres di cloud terlebih dahulu sebelum menyimpan kredensial baru
+      if (wantsUsernameChange) {
+        await migrateUserCloudState(redisConfig, previousUsername, finalUsername);
+      }
+      await redisCommand(redisConfig, ['SET', CREDENTIALS_REDIS_KEY, JSON.stringify(nextRecord)]);
+    } catch (error) {
+      console.error('[api/auth] update_credentials error:', error);
+      return res.status(500).json({
+        ok: false,
+        error: 'Gagal menyimpan perubahan akun ke penyimpanan cloud. Coba lagi sebentar.'
+      });
+    }
+
+    // Jika user sudah login (membuka dari 07 / Data & Backup), terbitkan sesi baru dengan cv terbaru.
+    // Jika diubah dari gerbang login sebelum masuk, kosongkan cookie lama agar user masuk ulang dengan akun barunya.
+    if (keepSession) {
+      issueSessionCookie(
+        req,
+        res,
+        envConfig.secret,
+        { username: finalUsername, displayName: finalDisplayName },
+        nextCredVersion
+      );
+    } else {
+      res.setHeader('Set-Cookie', buildCookieHeader(req, '', 0));
+    }
+
+    return res.status(200).json({
+      ok: true,
+      updated: true,
+      authenticated: keepSession,
+      usernameChanged: wantsUsernameChange,
+      passwordChanged: wantsPasswordChange,
+      previousUsername,
+      user: {
+        username: finalUsername,
+        displayName: finalDisplayName
+      },
+      mode: 'single-user'
+    });
   }
 
-  const userMatches = safeCompareText(providedUser, config.username);
-  const passMatches = safeComparePassword(providedPass, config.password, config.secret);
-
-  if (!userMatches || !passMatches) {
-    return res.status(401).json({ ok: false, error: 'Username atau password salah.' });
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  const token = signSessionPayload(
-    {
-      u: config.username,
-      n: config.displayName,
-      iat: now,
-      exp: now + SESSION_MAX_AGE_SECONDS,
-      v: 1
-    },
-    config.secret
-  );
-
-  res.setHeader('Set-Cookie', buildCookieHeader(req, token, SESSION_MAX_AGE_SECONDS));
-  return res.status(200).json({
-    ok: true,
-    authenticated: true,
-    user: {
-      username: config.username,
-      displayName: config.displayName
-    },
-    mode: 'single-user'
-  });
+  return res.status(400).json({ ok: false, error: 'Aksi autentikasi tidak dikenal.' });
 };

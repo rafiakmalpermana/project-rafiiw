@@ -75,7 +75,7 @@
   }
 
   function sanitizeUsername(username) {
-    return String(username || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    return String(username || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
   }
 
   function getUserStorageKey(username) {
@@ -668,6 +668,41 @@
     });
   }
 
+  function migrateLocalUsername(oldUsername, newUsername, nextDisplayName) {
+    const oldClean = sanitizeUsername(oldUsername);
+    const newClean = sanitizeUsername(newUsername);
+    if (!newClean) return false;
+
+    const oldKey = oldClean ? getUserStorageKey(oldClean) : '';
+    const newKey = getUserStorageKey(newClean);
+
+    if (oldKey && oldKey !== newKey) {
+      const oldRaw = readStoredValue(oldKey);
+      const newRaw = readStoredValue(newKey);
+      if (oldRaw && !newRaw) {
+        writeStoredValue(newKey, oldRaw);
+      }
+    }
+
+    if (readStoredValue(LAST_USER_KEY) === oldClean || (activeUser && activeUser.username === oldClean)) {
+      writeStoredValue(LAST_USER_KEY, newClean);
+    }
+
+    if (activeUser && (!oldClean || activeUser.username === oldClean || activeUser.username === newClean)) {
+      activeUser = {
+        username: newClean,
+        displayName: nextDisplayName || activeUser.displayName || newClean
+      };
+      activeStorageKey = newKey;
+      persistLocalOnly(false);
+      emitSyncChange();
+    } else if (activeStorageKey === oldKey) {
+      activeStorageKey = newKey;
+    }
+
+    return true;
+  }
+
   function clearAuthenticatedUser(options) {
     const opts = options || {};
     if (pushTimer) {
@@ -875,6 +910,7 @@
       getUser: () => (activeUser ? Object.assign({}, activeUser) : null),
       getStatus: () => Object.assign({}, syncMeta),
       setAuthenticatedUser,
+      migrateLocalUsername,
       clearAuthenticatedUser,
       onChange: onSyncChange,
       pull: pullFromCloud,

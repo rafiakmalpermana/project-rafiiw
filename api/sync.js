@@ -3,12 +3,13 @@
 const crypto = require('node:crypto');
 
 const COOKIE_NAME = 'pira_session';
+const CREDENTIALS_REDIS_KEY = 'pira-otw-itebeh:auth:credentials';
 const REDIS_KEY_PREFIX = 'pira-otw-itebeh:state:v2:';
 const LEGACY_REDIS_KEY = 'pira-otw-itebeh:state:v2';
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB guard
 
 function normalizeUsername(value) {
-  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
 }
 
 function getRedisConfig() {
@@ -39,45 +40,6 @@ function parseCookies(cookieHeader) {
     }
   });
   return out;
-}
-
-function verifySessionFromRequest(req, secret, expectedUsername) {
-  const cookies = parseCookies(req.headers && req.headers.cookie);
-  const token = cookies[COOKIE_NAME];
-  if (!token || !secret || typeof token !== 'string') return null;
-
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encodedPayload, encodedSig] = parts;
-  if (!encodedPayload || !encodedSig) return null;
-
-  const expectedSig = crypto.createHmac('sha256', secret).update(encodedPayload).digest();
-  let providedSig;
-  try {
-    providedSig = base64UrlDecode(encodedSig);
-  } catch (error) {
-    return null;
-  }
-  if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
-    return null;
-  }
-
-  let payload;
-  try {
-    payload = JSON.parse(base64UrlDecode(encodedPayload).toString('utf8'));
-  } catch (error) {
-    return null;
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  const userKey = normalizeUsername(payload && payload.u);
-  if (!userKey || !payload.exp || payload.exp <= now) return null;
-  if (expectedUsername && userKey !== normalizeUsername(expectedUsername)) return null;
-
-  return {
-    username: userKey,
-    displayName: typeof payload.n === 'string' && payload.n.trim() ? payload.n.trim() : userKey
-  };
 }
 
 async function redisCommand(config, args) {
@@ -113,6 +75,79 @@ function parseStoredRecord(raw) {
   }
   if (typeof raw === 'object') return raw;
   return null;
+}
+
+async function loadActiveCredentials(redisConfig) {
+  const raw = await redisCommand(redisConfig, ['GET', CREDENTIALS_REDIS_KEY]);
+  const stored = parseStoredRecord(raw);
+  if (
+    stored &&
+    typeof stored.username === 'string' &&
+    stored.username.trim() &&
+    typeof stored.passwordHash === 'string' &&
+    stored.passwordHash.trim()
+  ) {
+    const cleanUser = normalizeUsername(stored.username);
+    return {
+      username: cleanUser,
+      displayName:
+        typeof stored.displayName === 'string' && stored.displayName.trim()
+          ? stored.displayName.trim()
+          : cleanUser,
+      credVersion: Number.isInteger(stored.credVersion) && stored.credVersion >= 1 ? stored.credVersion : 1
+    };
+  }
+
+  const envUser = normalizeUsername(process.env.AUTH_USERNAME || '');
+  if (!envUser) return null;
+  return {
+    username: envUser,
+    displayName: (process.env.AUTH_DISPLAY_NAME || '').trim() || envUser,
+    credVersion: 0
+  };
+}
+
+function verifySessionFromRequest(req, secret, activeCreds) {
+  const cookies = parseCookies(req.headers && req.headers.cookie);
+  const token = cookies[COOKIE_NAME];
+  if (!token || !secret || !activeCreds || typeof token !== 'string') return null;
+
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, encodedSig] = parts;
+  if (!encodedPayload || !encodedSig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', secret).update(encodedPayload).digest();
+  let providedSig;
+  try {
+    providedSig = base64UrlDecode(encodedSig);
+  } catch (error) {
+    return null;
+  }
+  if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
+    return null;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(base64UrlDecode(encodedPayload).toString('utf8'));
+  } catch (error) {
+    return null;
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const userKey = normalizeUsername(payload && payload.u);
+  if (!userKey || !payload.exp || payload.exp <= now) return null;
+  if (userKey !== normalizeUsername(activeCreds.username)) return null;
+
+  const tokenCredVersion = Number(payload.cv) || 0;
+  const activeCredVersion = Number(activeCreds.credVersion) || 0;
+  if (tokenCredVersion !== activeCredVersion) return null;
+
+  return {
+    username: activeCreds.username,
+    displayName: activeCreds.displayName
+  };
 }
 
 function toTimestamp(iso) {
@@ -155,7 +190,6 @@ module.exports = async function handler(req, res) {
   }
 
   const authSecret = (process.env.AUTH_SECRET || '').trim();
-  const configuredUser = normalizeUsername(process.env.AUTH_USERNAME || '');
   if (!authSecret) {
     return res.status(503).json({
       ok: false,
@@ -171,7 +205,18 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  const sessionUser = verifySessionFromRequest(req, authSecret, configuredUser || null);
+  let activeCreds;
+  try {
+    activeCreds = await loadActiveCredentials(redisConfig);
+  } catch (error) {
+    console.error('[api/sync] loadActiveCredentials error:', error);
+    return res.status(500).json({
+      ok: false,
+      error: 'Gagal memverifikasi akun dari penyimpanan cloud.'
+    });
+  }
+
+  const sessionUser = verifySessionFromRequest(req, authSecret, activeCreds);
   if (!sessionUser) {
     return res.status(401).json({
       ok: false,
