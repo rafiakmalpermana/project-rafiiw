@@ -1,9 +1,10 @@
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'pira-otw-itebeh:v2';
+  const BASE_STORAGE_KEY = 'pira-otw-itebeh:v2';
   const LEGACY_KEY = 'utbk2027-runbook-v1';
-  const SYNC_PIN_KEY = 'pira-otw-itebeh:sync-pin';
+  const LAST_USER_KEY = 'pira-otw-itebeh:last-user';
+  const GUEST_MODE_KEY = 'pira-otw-itebeh:guest-mode';
   const SYNC_FLASH_KEY = 'pira-otw-itebeh:sync-flash';
   const SYNC_FORCE_PUSH_KEY = 'pira-otw-itebeh:sync-force-push';
   const SYNC_ENDPOINT = '/api/sync';
@@ -71,6 +72,15 @@
     } catch (error) {
       // ignore
     }
+  }
+
+  function sanitizeUsername(username) {
+    return String(username || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  }
+
+  function getUserStorageKey(username) {
+    const clean = sanitizeUsername(username);
+    return clean ? `${BASE_STORAGE_KEY}:${clean}` : `${BASE_STORAGE_KEY}:guest`;
   }
 
   function migrateLegacy() {
@@ -222,19 +232,35 @@
     return Number.isFinite(parsed) ? parsed : 0;
   }
 
-  function load() {
-    const raw = readStoredValue(STORAGE_KEY);
-    if (!raw) return normalizeState(migrateLegacy());
-    const parsed = safeJson(raw, null);
-    if (!parsed || parsed.version !== 2) return createDefaultState();
-    return normalizeState(parsed);
+  function loadFromKey(storageKey, allowLegacyFallback) {
+    const raw = readStoredValue(storageKey);
+    if (raw) {
+      const parsed = safeJson(raw, null);
+      if (parsed && parsed.version === 2) return normalizeState(parsed);
+    }
+    if (allowLegacyFallback) {
+      const baseRaw = readStoredValue(BASE_STORAGE_KEY);
+      if (baseRaw) {
+        const parsedBase = safeJson(baseRaw, null);
+        if (parsedBase && parsedBase.version === 2) return normalizeState(parsedBase);
+      }
+      return normalizeState(migrateLegacy());
+    }
+    return createDefaultState();
   }
 
-  let state = load();
+  // Isolasi localStorage per akun (tetap kompatibel dengan smoke-test.js)
+  const initialLastUser = sanitizeUsername(readStoredValue(LAST_USER_KEY));
+  let activeUser = null;
+  let activeStorageKey = initialLastUser
+    ? getUserStorageKey(initialLastUser)
+    : (typeof document === 'undefined' ? BASE_STORAGE_KEY : `${BASE_STORAGE_KEY}:guest`);
+
+  let state = loadFromKey(activeStorageKey, true);
   let lastSavedSnapshot = snapshotWithoutTimestamp(state);
 
   // =========================================================================
-  // CLOUD SYNC ENGINE (Vercel /api/sync + Upstash Redis)
+  // CLOUD SYNC ENGINE (Session Cookie HttpOnly + /api/sync + Upstash Redis)
   // =========================================================================
   const syncMeta = {
     status: 'idle', // idle | syncing | synced | error | offline
@@ -246,18 +272,31 @@
   let pushTimer = null;
   let syncInFlight = false;
   let lastPullAttemptAt = 0;
+  const syncListeners = new Set();
 
   function canUseNetworkSync() {
     if (typeof fetch !== 'function' || typeof window === 'undefined' || !window.location) return false;
     return window.location.protocol === 'http:' || window.location.protocol === 'https:';
   }
 
-  function getSavedPin() {
-    return (readStoredValue(SYNC_PIN_KEY) || '').trim();
+  function isSyncEnabled() {
+    return Boolean(activeUser && activeUser.username && canUseNetworkSync());
   }
 
-  function isSyncEnabled() {
-    return Boolean(getSavedPin() && canUseNetworkSync());
+  function emitSyncChange() {
+    const snapshot = Object.assign({}, syncMeta, {
+      enabled: isSyncEnabled(),
+      user: activeUser ? Object.assign({}, activeUser) : null
+    });
+    syncListeners.forEach((listener) => {
+      try { listener(snapshot); } catch (error) { /* ignore */ }
+    });
+    if (typeof document !== 'undefined') {
+      const storageNote = document.getElementById('storageNote');
+      if (storageNote && snapshot.enabled && snapshot.status === 'synced') {
+        storageNote.textContent = `Tersimpan otomatis di browser ini & tersinkron ke akun ${activeUser.displayName}.`;
+      }
+    }
   }
 
   function formatSyncClock(iso) {
@@ -291,7 +330,7 @@
     syncMeta.status = status;
     if (typeof message === 'string') syncMeta.message = message;
     if (syncedIso) syncMeta.lastSyncedAt = syncedIso;
-    updateSyncUI();
+    emitSyncChange();
   }
 
   function persistLocalOnly(bumpTimestamp) {
@@ -299,7 +338,7 @@
       state.lastUpdated = new Date().toISOString();
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(activeStorageKey, JSON.stringify(state));
       lastSavedSnapshot = snapshotWithoutTimestamp(state);
       return true;
     } catch (error) {
@@ -312,10 +351,8 @@
     const opts = options || {};
     const currentSnapshot = snapshotWithoutTimestamp(state);
     const hasChanged = currentSnapshot !== lastSavedSnapshot;
-    const hasExistingRaw = Boolean(readStoredValue(STORAGE_KEY));
+    const hasExistingRaw = Boolean(readStoredValue(activeStorageKey));
 
-    // Jangan ubah lastUpdated saat init() memanggil save() tanpa ada perubahan data,
-    // agar perangkat baru tidak menimpa progres yang lebih baru di cloud.
     if (hasChanged || opts.forceTimestamp) {
       state.lastUpdated = new Date().toISOString();
     }
@@ -363,28 +400,20 @@
     );
   }
 
-  function applyCloudState(cloudState, updatedAt, options) {
+  function applyStateToUI(prevState, nextState, options) {
     const opts = options || {};
-    const prevState = state;
-    const nextState = normalizeState(cloudState);
-    if (updatedAt) nextState.lastUpdated = updatedAt;
     const changed = snapshotWithoutTimestamp(prevState) !== snapshotWithoutTimestamp(nextState);
-
-    state = nextState;
-    persistLocalOnly(false);
-    setSyncState('synced', `Tersinkron (${formatSyncClock(state.lastUpdated || new Date().toISOString())})`, state.lastUpdated || new Date().toISOString());
-
     if (!changed) return false;
 
     const requireReload = needsFullReloadForDiff(prevState, nextState);
     if (requireReload) {
       if (isPracticeSessionActive()) {
-        notifyUser('Progres terbaru dari cloud sudah diterima. Muat ulang halaman setelah sesi latihan selesai.', 'info');
+        notifyUser('Progres terbaru sudah diterima. Muat ulang halaman setelah sesi latihan selesai.', 'info');
         return true;
       }
       try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(SYNC_FLASH_KEY, opts.flashMessage || 'Progres terbaru disinkronkan dari cloud.');
+        if (typeof sessionStorage !== 'undefined' && opts.flashMessage) {
+          sessionStorage.setItem(SYNC_FLASH_KEY, opts.flashMessage);
         }
       } catch (error) {
         // ignore
@@ -395,22 +424,43 @@
       }
     }
 
-    // Pembaruan ringan (checklist, tanggal ujian/belajar, history) cukup re-render langsung tanpa reload
     if (window.PiraPlanner && typeof window.PiraPlanner.render === 'function') {
       window.PiraPlanner.render();
     }
     if (window.PiraApp && typeof window.PiraApp.refreshDashboard === 'function') {
       window.PiraApp.refreshDashboard();
     }
-    if (!opts.silent) {
-      notifyUser(opts.flashMessage || 'Progres terbaru disinkronkan dari cloud.', 'success');
+    if (!opts.silent && opts.flashMessage) {
+      notifyUser(opts.flashMessage, 'success');
     }
     return true;
   }
 
-  async function requestSyncApi(method, pin, bodyPayload) {
-    const headers = { 'x-sync-pin': pin };
-    const fetchOpts = { method, headers, cache: 'no-store' };
+  function applyCloudState(cloudState, updatedAt, options) {
+    const opts = options || {};
+    const prevState = state;
+    const nextState = normalizeState(cloudState);
+    if (updatedAt) nextState.lastUpdated = updatedAt;
+
+    state = nextState;
+    persistLocalOnly(false);
+    const stamp = state.lastUpdated || new Date().toISOString();
+    setSyncState('synced', `Tersinkron (${formatSyncClock(stamp)})`, stamp);
+
+    return applyStateToUI(prevState, nextState, {
+      silent: opts.silent,
+      flashMessage: opts.flashMessage || 'Progres terbaru disinkronkan dari cloud.'
+    });
+  }
+
+  async function requestSyncApi(method, bodyPayload) {
+    const headers = {};
+    const fetchOpts = {
+      method,
+      headers,
+      cache: 'no-store',
+      credentials: 'same-origin'
+    };
     if (bodyPayload !== undefined) {
       headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(bodyPayload);
@@ -422,8 +472,7 @@
 
   async function pushToCloud(options) {
     const opts = options || {};
-    const pin = opts.pin || getSavedPin();
-    if (!pin || !canUseNetworkSync()) return { ok: false, skipped: true };
+    if (!isSyncEnabled()) return { ok: false, skipped: true };
     if (syncInFlight && !opts.force) {
       syncMeta.pendingPush = true;
       return { ok: false, busy: true };
@@ -442,21 +491,23 @@
       if (!state.lastUpdated) {
         persistLocalOnly(true);
       }
-      const res = await requestSyncApi('POST', pin, {
+      const res = await requestSyncApi('POST', {
         state,
         force: Boolean(opts.force)
       });
 
       if (res.status === 401) {
-        removeStoredValue(SYNC_PIN_KEY);
-    removeStoredValue(SYNC_FORCE_PUSH_KEY);
-        setSyncState('error', 'PIN Sync tidak cocok. Sambungkan ulang dengan PIN yang benar.');
-        notifyUser('PIN Sync salah atau telah diubah di server.', 'error');
+        activeUser = null;
+        removeStoredValue(LAST_USER_KEY);
+        setSyncState('error', 'Sesi login berakhir. Silakan masuk kembali untuk melanjutkan sinkronisasi.');
+        notifyUser('Sesi login kedaluwarsa. Silakan masuk kembali.', 'warning');
+        if (window.PiraAuth && typeof window.PiraAuth.openGate === 'function') {
+          window.PiraAuth.openGate({ reason: 'Sesi login berakhir. Silakan masuk kembali.' });
+        }
         return { ok: false, unauthorized: true };
       }
 
       if (res.status === 409 && res.data && res.data.state) {
-        // Cloud ternyata punya data lebih baru dari perangkat lain
         applyCloudState(res.data.state, res.data.updatedAt, {
           silent: false,
           flashMessage: 'Data cloud lebih baru dari perangkat lain, tampilan diperbarui otomatis.'
@@ -491,8 +542,7 @@
 
   async function pullFromCloud(options) {
     const opts = options || {};
-    const pin = opts.pin || getSavedPin();
-    if (!pin || !canUseNetworkSync()) return { ok: false, skipped: true };
+    if (!isSyncEnabled()) return { ok: false, skipped: true };
     if (syncInFlight) return { ok: false, busy: true };
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -505,13 +555,14 @@
     setSyncState('syncing', 'Memeriksa data terbaru di cloud...');
 
     try {
-      const res = await requestSyncApi('GET', pin);
+      const res = await requestSyncApi('GET');
 
       if (res.status === 401) {
-        if (!opts.fromConnect) removeStoredValue(SYNC_PIN_KEY);
-        const msg = (res.data && res.data.error) || 'PIN Sync salah.';
+        activeUser = null;
+        removeStoredValue(LAST_USER_KEY);
+        const msg = (res.data && res.data.error) || 'Sesi login berakhir.';
         setSyncState('error', msg);
-        if (!opts.silent) notifyUser(msg, 'error');
+        if (!opts.silent) notifyUser(msg, 'warning');
         return { ok: false, unauthorized: true, error: msg };
       }
 
@@ -522,17 +573,12 @@
         return { ok: false, error: msg };
       }
 
-      if (opts.fromConnect) {
-        writeStoredValue(SYNC_PIN_KEY, pin);
-      }
-
       const cloudState = res.data && res.data.state;
       const cloudUpdatedAt = res.data && res.data.updatedAt;
 
       if (!cloudState) {
-        // Cloud masih kosong -> otomatis unggah data lokal pertama kali
         syncInFlight = false;
-        return await pushToCloud({ pin, force: true, silent: opts.silent });
+        return await pushToCloud({ force: true, silent: opts.silent });
       }
 
       const cloudTs = toTimestamp(cloudUpdatedAt || cloudState.lastUpdated);
@@ -544,12 +590,11 @@
         if (cloudDiffers) {
           applyCloudState(cloudState, cloudUpdatedAt, {
             silent: opts.silent,
-            flashMessage: opts.fromConnect
-              ? 'Cloud Sync aktif! Progres dari perangkat lain berhasil dimuat.'
-              : 'Progres terbaru disinkronkan dari cloud.'
+            flashMessage: opts.flashMessage || 'Progres terbaru disinkronkan dari cloud.'
           });
         } else {
-          setSyncState('synced', `Tersinkron (${formatSyncClock(cloudUpdatedAt || new Date().toISOString())})`, cloudUpdatedAt || new Date().toISOString());
+          const stamp = cloudUpdatedAt || new Date().toISOString();
+          setSyncState('synced', `Tersinkron (${formatSyncClock(stamp)})`, stamp);
           if (!opts.silent) notifyUser('Progres sudah paling terbaru.', 'success');
         }
         return { ok: true, pulled: cloudDiffers };
@@ -557,7 +602,7 @@
 
       if (localTs > cloudTs && cloudDiffers) {
         syncInFlight = false;
-        return await pushToCloud({ pin, force: false, silent: opts.silent });
+        return await pushToCloud({ force: false, silent: opts.silent });
       }
 
       const syncedLabelTime = cloudUpdatedAt || state.lastUpdated || new Date().toISOString();
@@ -573,187 +618,135 @@
     }
   }
 
-  async function connectSync(pinInput) {
-    const cleanPin = String(pinInput || '').trim();
-    if (!cleanPin) {
-      notifyUser('Masukkan PIN Sync terlebih dahulu.', 'warning');
-      return { ok: false };
-    }
-    if (!canUseNetworkSync()) {
-      notifyUser('Cloud Sync hanya berjalan saat dibuka melalui web (Vercel/localhost).', 'warning');
-      return { ok: false };
+  async function setAuthenticatedUser(user, options) {
+    const opts = options || {};
+    const cleanUsername = sanitizeUsername(user && user.username);
+    if (!cleanUsername) return { ok: false };
+
+    const prevState = state;
+    activeUser = {
+      username: cleanUsername,
+      displayName: (user && user.displayName) || cleanUsername
+    };
+    writeStoredValue(LAST_USER_KEY, cleanUsername);
+
+    const nextKey = getUserStorageKey(cleanUsername);
+    if (activeStorageKey !== nextKey) {
+      activeStorageKey = nextKey;
+      let loaded = loadFromKey(nextKey, false);
+
+      // Migrasi aman data lokal sebelumnya jika akun ini belum punya data lokal
+      if (!hasMeaningfulData(loaded)) {
+        const legacyBase = loadFromKey(BASE_STORAGE_KEY, false);
+        const guestData = loadFromKey(`${BASE_STORAGE_KEY}:guest`, false);
+        if (hasMeaningfulData(legacyBase)) {
+          loaded = legacyBase;
+        } else if (hasMeaningfulData(guestData)) {
+          loaded = guestData;
+        }
+      }
+
+      state = loaded;
+      persistLocalOnly(false);
     }
 
-    const result = await pullFromCloud({ pin: cleanPin, fromConnect: true, silent: false });
-    if (result && result.ok) {
-      writeStoredValue(SYNC_PIN_KEY, cleanPin);
-      updateSyncUI();
+    emitSyncChange();
+
+    // Tampilkan data lokal akun terlebih dahulu sambil menyinkronkan cloud
+    applyStateToUI(prevState, state, { silent: true });
+
+    if (readStoredValue(SYNC_FORCE_PUSH_KEY) === '1') {
+      removeStoredValue(SYNC_FORCE_PUSH_KEY);
+      return await pushToCloud({ force: true, silent: false });
     }
-    return result;
+
+    return await pullFromCloud({
+      silent: Boolean(opts.silent),
+      flashMessage: opts.fromLogin
+        ? `Selamat datang kembali, ${activeUser.displayName}! Progres tersinkron.`
+        : 'Progres terbaru disinkronkan dari cloud.'
+    });
   }
 
-  function disconnectSync() {
+  function clearAuthenticatedUser(options) {
+    const opts = options || {};
     if (pushTimer) {
       window.clearTimeout(pushTimer);
       pushTimer = null;
     }
     syncMeta.pendingPush = false;
-    removeStoredValue(SYNC_PIN_KEY);
-    setSyncState('idle', 'Cloud Sync nonaktif. Progres hanya tersimpan di browser ini.');
-    notifyUser('Cloud Sync diputuskan dari perangkat ini. Data lokal tetap aman.', 'info');
+    activeUser = null;
+    removeStoredValue(LAST_USER_KEY);
+    removeStoredValue(SYNC_FORCE_PUSH_KEY);
+
+    const prevState = state;
+    activeStorageKey = `${BASE_STORAGE_KEY}:guest`;
+    state = loadFromKey(activeStorageKey, false);
+    lastSavedSnapshot = snapshotWithoutTimestamp(state);
+
+    setSyncState('idle', 'Mode tamu aktif. Progres hanya tersimpan di browser ini.');
+    if (!opts.skipUiRefresh) {
+      applyStateToUI(prevState, state, { silent: true });
+    }
+  }
+
+  function onSyncChange(listener) {
+    if (typeof listener !== 'function') return () => {};
+    syncListeners.add(listener);
+    return () => syncListeners.delete(listener);
   }
 
   // =========================================================================
-  // AUTO-MOUNTED CLOUD SYNC CARD INSIDE #settings (Lavender Garden Theme)
+  // AUTO-BOOTSTRAP AUTH ASSETS (Agar tetap berjalan tanpa wajib edit index.html)
   // =========================================================================
-  function ensureSyncStyles() {
-    if (typeof document === 'undefined' || document.getElementById('piraCloudSyncStyles')) return;
-    const style = document.createElement('style');
-    style.id = 'piraCloudSyncStyles';
-    style.textContent = [
-      '.cloud-sync-card { margin-bottom: 12px; background: linear-gradient(135deg, rgba(246, 241, 250, 0.96), rgba(235, 227, 244, 0.92)); border: 1px solid rgba(114, 86, 145, 0.22); }',
-      '.cloud-sync-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
-      '.cloud-sync-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.01em; background: rgba(114, 86, 145, 0.12); color: var(--purple-dark, #4b3662); }',
-      '.cloud-sync-badge[data-state="synced"] { background: rgba(58, 134, 96, 0.15); color: #225c3f; }',
-      '.cloud-sync-badge[data-state="syncing"] { background: rgba(155, 127, 224, 0.2); color: #4b3662; }',
-      '.cloud-sync-badge[data-state="error"], .cloud-sync-badge[data-state="offline"] { background: rgba(196, 84, 102, 0.15); color: #8c2d3f; }',
-      '.cloud-sync-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }',
-      '.cloud-sync-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }',
-      '.cloud-sync-input { flex: 1 1 190px; min-width: 160px; max-width: 280px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line, rgba(101, 75, 130, 0.24)); background: rgba(255, 255, 255, 0.85); color: var(--ink, #2f233a); font: 500 13px var(--font-body, Inter, sans-serif); }',
-      '.cloud-sync-input:focus { outline: 2px solid var(--purple, #7f62b5); outline-offset: 1px; }',
-      '.cloud-sync-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }',
-      '.cloud-sync-status { margin: 0; font-size: 11.5px; color: var(--muted, #625372); }'
-    ].join('\n');
-    document.head.appendChild(style);
-  }
+  function bootstrapAuthAssets() {
+    if (typeof document === 'undefined' || !canUseNetworkSync()) return;
 
-  function mountSyncCard() {
-    if (typeof document === 'undefined') return;
-    const settingsSection = document.getElementById('settings');
-    const settingsGrid = settingsSection && settingsSection.querySelector('.settings-grid');
-    if (!settingsSection || !settingsGrid || document.getElementById('cloudSyncCard')) return;
+    const isGuestSession = (() => {
+      try {
+        return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(GUEST_MODE_KEY) === '1';
+      } catch (error) {
+        return false;
+      }
+    })();
 
-    ensureSyncStyles();
-
-    const card = document.createElement('div');
-    card.className = 'panel settings-card cloud-sync-card';
-    card.id = 'cloudSyncCard';
-    card.innerHTML = `
-      <div class="cloud-sync-top">
-        <div class="settings-card-head">
-          <span class="panel-icon icon-tint-purple" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-          </span>
-          <h3>Cloud Sync (HP ↔ Laptop)</h3>
-        </div>
-        <span class="cloud-sync-badge" id="cloudSyncBadge" data-state="idle">
-          <span class="cloud-sync-dot" aria-hidden="true"></span>
-          <span id="cloudSyncBadgeText">Belum aktif</span>
-        </span>
-      </div>
-      <p>Masukkan 1 kode PIN rahasia di HP dan laptop supaya checklist, riwayat latihan, soal custom, dan jadwal tryout otomatis sinkron.</p>
-      <form class="cloud-sync-form" id="cloudSyncConnectForm">
-        <input class="cloud-sync-input" id="cloudSyncPinInput" type="password" autocomplete="off" placeholder="Masukkan PIN Sync..." aria-label="PIN Cloud Sync">
-        <button class="button button-primary button-small" id="cloudSyncConnectBtn" type="submit">Sambungkan Cloud Sync</button>
-      </form>
-      <div class="cloud-sync-actions" id="cloudSyncConnectedActions" hidden>
-        <button class="button button-primary button-small" id="cloudSyncNowBtn" type="button">Sinkronkan Sekarang</button>
-        <button class="button button-secondary button-small" id="cloudSyncForcePushBtn" type="button">Unggah Data Perangkat Ini</button>
-        <button class="button button-ghost button-small" id="cloudSyncDisconnectBtn" type="button">Putuskan</button>
-      </div>
-      <p class="cloud-sync-status" id="cloudSyncStatusText">Belum tersambung. Progres saat ini hanya tersimpan di browser ini.</p>
-    `;
-
-    settingsSection.insertBefore(card, settingsGrid);
-
-    const form = document.getElementById('cloudSyncConnectForm');
-    const pinInput = document.getElementById('cloudSyncPinInput');
-    const syncNowBtn = document.getElementById('cloudSyncNowBtn');
-    const forcePushBtn = document.getElementById('cloudSyncForcePushBtn');
-    const disconnectBtn = document.getElementById('cloudSyncDisconnectBtn');
-
-    if (form && pinInput) {
-      form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const pin = pinInput.value.trim();
-        const btn = document.getElementById('cloudSyncConnectBtn');
-        if (btn) btn.disabled = true;
-        const result = await connectSync(pin);
-        if (btn) btn.disabled = false;
-        if (result && result.ok) {
-          pinInput.value = '';
-        }
-      });
-    }
-
-    if (syncNowBtn) {
-      syncNowBtn.addEventListener('click', () => {
-        pullFromCloud({ silent: false });
-      });
-    }
-
-    if (forcePushBtn) {
-      forcePushBtn.addEventListener('click', () => {
-        if (typeof window.confirm === 'function' && !window.confirm('Ganti data di cloud dengan progres yang ada di perangkat ini?')) {
-          return;
-        }
-        persistLocalOnly(true);
-        pushToCloud({ force: true, silent: false });
-      });
-    }
-
-    if (disconnectBtn) {
-      disconnectBtn.addEventListener('click', () => {
-        disconnectSync();
-      });
-    }
-
-    updateSyncUI();
-  }
-
-  function updateSyncUI() {
-    if (typeof document === 'undefined') return;
-    const enabled = isSyncEnabled();
-    const badge = document.getElementById('cloudSyncBadge');
-    const badgeText = document.getElementById('cloudSyncBadgeText');
-    const form = document.getElementById('cloudSyncConnectForm');
-    const actions = document.getElementById('cloudSyncConnectedActions');
-    const statusText = document.getElementById('cloudSyncStatusText');
-    const storageNote = document.getElementById('storageNote');
-
-    if (form) form.hidden = enabled;
-    if (actions) actions.hidden = !enabled;
-
-    if (badge && badgeText) {
-      const visualState = enabled ? syncMeta.status : 'idle';
-      badge.dataset.state = visualState;
-      const labels = {
-        idle: 'Belum aktif',
-        syncing: 'Menyinkronkan...',
-        synced: 'Tersinkron',
-        error: 'Perlu cek',
-        offline: 'Offline'
-      };
-      badgeText.textContent = labels[visualState] || 'Belum aktif';
-    }
-
-    if (statusText) {
-      if (!enabled) {
-        statusText.textContent = syncMeta.message || 'Belum tersambung. Progres saat ini hanya tersimpan di browser ini.';
-      } else {
-        statusText.textContent = syncMeta.message || 'Cloud Sync aktif. Perubahan otomatis dikirim ke cloud.';
+    // Cegah FOUC sebelum status sesi selesai dicek
+    if (!isGuestSession && document.documentElement) {
+      document.documentElement.classList.add('pira-auth-checking');
+      if (!document.getElementById('piraAuthBootGuard')) {
+        const bootStyle = document.createElement('style');
+        bootStyle.id = 'piraAuthBootGuard';
+        bootStyle.textContent = 'html.pira-auth-checking body > *:not(#authGate) { visibility: hidden !important; } html.pira-auth-checking body { background-color: #d9cbe1 !important; }';
+        (document.head || document.documentElement).appendChild(bootStyle);
+      }
+      // Safety fallback agar layar tidak pernah terkunci bila jaringan bermasalah
+      if (typeof window.setTimeout === 'function') {
+        window.setTimeout(() => {
+          if (document.documentElement.classList.contains('pira-auth-checking') && !window.PiraAuth) {
+            document.documentElement.classList.remove('pira-auth-checking');
+          }
+        }, 4500);
       }
     }
 
-    if (storageNote && enabled && syncMeta.status === 'synced') {
-      storageNote.textContent = 'Tersimpan otomatis di browser ini & tersinkron ke Cloud Sync.';
+    const head = document.head || document.documentElement;
+    if (head && !document.querySelector('link[href*="css/auth.css"]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = 'css/auth.css';
+      head.appendChild(link);
+    }
+
+    if (head && !window.PiraAuth && !document.querySelector('script[src*="js/auth.js"]')) {
+      const script = document.createElement('script');
+      script.src = 'js/auth.js';
+      script.defer = true;
+      head.appendChild(script);
     }
   }
 
-  function bootCloudSync() {
-    mountSyncCard();
-
-    // Tampilkan notifikasi jika halaman baru saja di-reload karena tarik data cloud
+  function bootStorageEvents() {
+    // Tampilkan notifikasi flash setelah reload dari sinkronisasi cloud
     try {
       if (typeof sessionStorage !== 'undefined') {
         const flash = sessionStorage.getItem(SYNC_FLASH_KEY);
@@ -766,17 +759,6 @@
       // ignore
     }
 
-    if (isSyncEnabled()) {
-      if (readStoredValue(SYNC_FORCE_PUSH_KEY) === '1') {
-        removeStoredValue(SYNC_FORCE_PUSH_KEY);
-        pushToCloud({ force: true, silent: false });
-      } else {
-        // Tarik data terbaru dari cloud saat halaman dibuka
-        pullFromCloud({ silent: true });
-      }
-    }
-
-    // Otomatis cek cloud saat kembali membuka tab (misal habis centang di HP lalu buka laptop)
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && isSyncEnabled()) {
@@ -796,8 +778,9 @@
     }
   }
 
+  bootstrapAuthAssets();
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('DOMContentLoaded', bootCloudSync);
+    document.addEventListener('DOMContentLoaded', bootStorageEvents);
   }
 
   // =========================================================================
@@ -886,14 +869,20 @@
     removeQuestionPack,
     setSimulationPack,
     clearSimulationPack,
-    storageKey: STORAGE_KEY,
+    get storageKey() { return activeStorageKey; },
     sync: {
       isEnabled: isSyncEnabled,
+      getUser: () => (activeUser ? Object.assign({}, activeUser) : null),
       getStatus: () => Object.assign({}, syncMeta),
-      connect: connectSync,
-      disconnect: disconnectSync,
+      setAuthenticatedUser,
+      clearAuthenticatedUser,
+      onChange: onSyncChange,
       pull: pullFromCloud,
-      push: pushToCloud
+      push: pushToCloud,
+      forcePushLocal: () => {
+        persistLocalOnly(true);
+        return pushToCloud({ force: true, silent: false });
+      }
     }
   };
 })();

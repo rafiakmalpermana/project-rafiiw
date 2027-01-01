@@ -1,0 +1,502 @@
+/* ==========================================================================
+   Pira OTW Itebeh — Auth Gate & Account UI (Tema Lavender Garden)
+   Menggunakan kembali palet, komponen, dan 6 prinsip motion dari style.css
+   ========================================================================== */
+
+html.pira-auth-checking body {
+  overflow: hidden;
+}
+
+html.pira-auth-locked body {
+  overflow: hidden;
+}
+
+/* Full-screen Auth Gate Overlay (Lavender Paper + Dot-Journal + Ambient Glow) */
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 20px 16px;
+  overflow-y: auto;
+  background-color: #d9cbe1;
+  background-image:
+    radial-gradient(circle at 16% 18%, rgba(247, 232, 200, 0.52) 0%, transparent 44%),
+    radial-gradient(circle at 86% 20%, rgba(232, 189, 206, 0.44) 0%, transparent 46%),
+    radial-gradient(circle at 74% 86%, rgba(193, 219, 202, 0.42) 0%, transparent 46%),
+    radial-gradient(rgba(96, 68, 126, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 20px 20px;
+  opacity: 0;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-gate.is-visible {
+  opacity: 1;
+}
+
+.auth-gate.is-leaving {
+  opacity: 0;
+  transition: opacity 140ms cubic-bezier(0.4, 0, 1, 1);
+  pointer-events: none;
+}
+
+.auth-gate[hidden] {
+  display: none !important;
+}
+
+/* Subtle stationery sparkles */
+.auth-gate-sparkles {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.auth-sparkle {
+  position: absolute;
+  color: rgba(114, 86, 145, 0.28);
+  font-size: 16px;
+  user-select: none;
+}
+
+.auth-sparkle--1 { top: 12%; left: 14%; font-size: 18px; }
+.auth-sparkle--2 { top: 20%; right: 16%; font-size: 14px; color: rgba(196, 114, 142, 0.34); }
+.auth-sparkle--3 { bottom: 18%; left: 18%; font-size: 13px; color: rgba(93, 143, 115, 0.32); }
+.auth-sparkle--4 { bottom: 14%; right: 14%; font-size: 20px; }
+
+/* Auth Stationery Card */
+.auth-card {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  padding: 26px 24px 22px;
+  background: rgba(249, 245, 252, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line, rgba(101, 75, 130, 0.24));
+  border-radius: 22px;
+  box-shadow:
+    0 18px 44px rgba(69, 46, 94, 0.14),
+    0 2px 6px rgba(69, 46, 94, 0.06);
+  transform: translateY(10px) scale(0.985);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out;
+}
+
+.auth-gate.is-visible .auth-card {
+  transform: translateY(0) scale(1);
+}
+
+.auth-gate.is-leaving .auth-card {
+  transform: translateY(8px) scale(0.98);
+  transition: transform 140ms ease-in;
+}
+
+/* Brand Header inside Card */
+.auth-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.auth-monogram {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, #6d4f94, #9b7fe0);
+  box-shadow: 0 8px 18px rgba(109, 79, 148, 0.26);
+  color: #fff;
+}
+
+.auth-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--purple-soft, rgba(155, 127, 224, 0.16));
+  color: var(--purple-dark, #4b3662);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.auth-title {
+  margin: 0;
+  font-family: var(--font-heading, 'Plus Jakarta Sans', 'Inter', sans-serif);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink, #2f233a);
+}
+
+.auth-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted, #625372);
+  max-width: 320px;
+}
+
+/* Session Checking State */
+.auth-checking-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 8px 12px;
+  text-align: center;
+  color: var(--muted, #625372);
+  font-size: 13px;
+}
+
+.auth-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(127, 98, 181, 0.22);
+  border-top-color: var(--purple, #7f62b5);
+  animation: piraAuthSpin 750ms linear infinite;
+}
+
+@keyframes piraAuthSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* Form Elements */
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink, #2f233a);
+}
+
+.auth-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line, rgba(101, 75, 130, 0.26));
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink, #2f233a);
+  font-family: var(--font-body, 'Inter', sans-serif);
+  font-size: 14px;
+  font-weight: 500;
+  transition: border-color 160ms ease-out, box-shadow 160ms ease-out, background-color 160ms ease-out;
+  box-sizing: border-box;
+}
+
+.auth-input--password {
+  padding-right: 44px;
+}
+
+.auth-input::placeholder {
+  color: rgba(98, 83, 114, 0.62);
+}
+
+.auth-input:focus {
+  outline: none;
+  border-color: var(--purple, #7f62b5);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(127, 98, 181, 0.18);
+}
+
+.auth-toggle-pw {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted, #625372);
+  cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+
+.auth-toggle-pw:hover {
+  background: rgba(127, 98, 181, 0.12);
+  color: var(--purple-dark, #4b3662);
+}
+
+.auth-toggle-pw:focus-visible {
+  outline: 2px solid var(--purple, #7f62b5);
+  outline-offset: 1px;
+}
+
+/* Validation & Info Banners (Dusty Rose / Warm Butter) */
+.auth-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 500;
+  background: rgba(217, 134, 152, 0.18);
+  border: 1px solid rgba(182, 84, 108, 0.34);
+  color: #7d253b;
+}
+
+.auth-alert--info {
+  background: rgba(244, 224, 174, 0.36);
+  border-color: rgba(184, 145, 68, 0.34);
+  color: #5f4717;
+}
+
+.auth-alert[hidden] {
+  display: none !important;
+}
+
+/* Submit Button with Morph Loading State */
+.auth-submit-btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+  margin-top: 2px;
+  font-weight: 700;
+  transition: transform 150ms ease-out, opacity 160ms ease-out, box-shadow 180ms ease-out;
+}
+
+.auth-submit-btn[data-loading="true"] {
+  opacity: 0.84;
+  cursor: wait;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  color: var(--muted, #625372);
+  font-size: 11px;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line, rgba(101, 75, 130, 0.2));
+}
+
+.auth-guest-btn {
+  width: 100%;
+  min-height: 38px;
+  justify-content: center;
+  font-size: 12.5px;
+}
+
+.auth-quote {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(101, 75, 130, 0.2);
+  text-align: center;
+  font-size: 11.5px;
+  font-style: italic;
+  color: var(--muted, #625372);
+}
+
+/* ==========================================================================
+   Header Account Chip & Logout Button
+   ========================================================================== */
+.pira-auth-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: 6px;
+}
+
+.pira-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(101, 75, 130, 0.24));
+  background: rgba(250, 246, 253, 0.82);
+  color: var(--ink, #2f233a);
+  font-family: var(--font-body, 'Inter', sans-serif);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 160ms ease-out, border-color 160ms ease-out;
+  max-width: 160px;
+}
+
+.pira-account-pill:hover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: var(--purple, #7f62b5);
+}
+
+.pira-account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pira-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: rgba(114, 86, 145, 0.45);
+}
+
+.pira-sync-dot[data-state="synced"] { background: #338a5e; }
+.pira-sync-dot[data-state="syncing"] { background: #8c6cd0; }
+.pira-sync-dot[data-state="error"],
+.pira-sync-dot[data-state="offline"] { background: #c45466; }
+
+.pira-header-auth-btn {
+  padding: 5px 10px;
+  min-height: 30px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Section 07 / Data & Backup — Cloud Sync Account Card
+   ========================================================================== */
+.cloud-sync-card {
+  margin-bottom: 12px;
+  background: linear-gradient(135deg, rgba(246, 241, 250, 0.96), rgba(235, 227, 244, 0.92));
+  border: 1px solid rgba(114, 86, 145, 0.22);
+}
+
+.cloud-sync-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: rgba(114, 86, 145, 0.12);
+  color: var(--purple-dark, #4b3662);
+}
+
+.cloud-sync-badge[data-state="synced"] {
+  background: rgba(58, 134, 96, 0.15);
+  color: #225c3f;
+}
+
+.cloud-sync-badge[data-state="syncing"] {
+  background: rgba(155, 127, 224, 0.2);
+  color: #4b3662;
+}
+
+.cloud-sync-badge[data-state="error"],
+.cloud-sync-badge[data-state="offline"] {
+  background: rgba(196, 84, 102, 0.15);
+  color: #8c2d3f;
+}
+
+.cloud-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.cloud-sync-account-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--purple-dark, #4b3662);
+  margin: 0;
+}
+
+.cloud-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.cloud-sync-status {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted, #625372);
+}
+
+/* Mobile Responsive Refinements */
+@media (max-width: 768px) {
+  .auth-card {
+    padding: 22px 18px 18px;
+    border-radius: 18px;
+  }
+  .pira-auth-header {
+    margin-left: auto;
+    gap: 5px;
+  }
+  .pira-account-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+    max-width: 112px;
+  }
+  .pira-header-auth-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .auth-gate,
+  .auth-gate.is-leaving,
+  .auth-card,
+  .auth-gate.is-leaving .auth-card,
+  .auth-input,
+  .auth-toggle-pw,
+  .auth-submit-btn,
+  .pira-account-pill {
+    transition: none !important;
+  }
+  .auth-spinner {
+    animation: none !important;
+  }
+}

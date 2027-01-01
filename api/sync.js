@@ -2,8 +2,14 @@
 
 const crypto = require('node:crypto');
 
-const REDIS_KEY = 'pira-otw-itebeh:state:v2';
+const COOKIE_NAME = 'pira_session';
+const REDIS_KEY_PREFIX = 'pira-otw-itebeh:state:v2:';
+const LEGACY_REDIS_KEY = 'pira-otw-itebeh:state:v2';
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB guard
+
+function normalizeUsername(value) {
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+}
 
 function getRedisConfig() {
   const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
@@ -11,12 +17,67 @@ function getRedisConfig() {
   return { url: url.replace(/\/+$/, ''), token };
 }
 
-function isValidPin(providedPin, expectedPin) {
-  if (typeof providedPin !== 'string' || typeof expectedPin !== 'string') return false;
-  if (!providedPin || !expectedPin) return false;
-  const a = crypto.createHash('sha256').update(providedPin).digest();
-  const b = crypto.createHash('sha256').update(expectedPin).digest();
-  return crypto.timingSafeEqual(a, b);
+function base64UrlDecode(str) {
+  const normalized = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(normalized + '='.repeat(padLen), 'base64');
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return out;
+  cookieHeader.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) return;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch (error) {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function verifySessionFromRequest(req, secret, expectedUsername) {
+  const cookies = parseCookies(req.headers && req.headers.cookie);
+  const token = cookies[COOKIE_NAME];
+  if (!token || !secret || typeof token !== 'string') return null;
+
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, encodedSig] = parts;
+  if (!encodedPayload || !encodedSig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', secret).update(encodedPayload).digest();
+  let providedSig;
+  try {
+    providedSig = base64UrlDecode(encodedSig);
+  } catch (error) {
+    return null;
+  }
+  if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
+    return null;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(base64UrlDecode(encodedPayload).toString('utf8'));
+  } catch (error) {
+    return null;
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const userKey = normalizeUsername(payload && payload.u);
+  if (!userKey || !payload.exp || payload.exp <= now) return null;
+  if (expectedUsername && userKey !== normalizeUsername(expectedUsername)) return null;
+
+  return {
+    username: userKey,
+    displayName: typeof payload.n === 'string' && payload.n.trim() ? payload.n.trim() : userKey
+  };
 }
 
 async function redisCommand(config, args) {
@@ -93,11 +154,12 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ ok: false, error: 'Method tidak didukung.' });
   }
 
-  const expectedPin = (process.env.SYNC_PIN || '').trim();
-  if (!expectedPin) {
+  const authSecret = (process.env.AUTH_SECRET || '').trim();
+  const configuredUser = normalizeUsername(process.env.AUTH_USERNAME || '');
+  if (!authSecret) {
     return res.status(503).json({
       ok: false,
-      error: 'SYNC_PIN belum diatur di Vercel Environment Variables.'
+      error: 'AUTH_SECRET belum diatur di Vercel Environment Variables.'
     });
   }
 
@@ -109,18 +171,38 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  const providedPin = String(req.headers['x-sync-pin'] || '').trim();
-  if (!isValidPin(providedPin, expectedPin)) {
-    return res.status(401).json({ ok: false, error: 'PIN Sync salah.' });
+  const sessionUser = verifySessionFromRequest(req, authSecret, configuredUser || null);
+  if (!sessionUser) {
+    return res.status(401).json({
+      ok: false,
+      error: 'Sesi login belum aktif atau sudah kedaluwarsa. Silakan masuk kembali.'
+    });
   }
+
+  const userRedisKey = `${REDIS_KEY_PREFIX}${sessionUser.username}`;
 
   try {
     if (req.method === 'GET') {
-      const raw = await redisCommand(redisConfig, ['GET', REDIS_KEY]);
-      const record = parseStoredRecord(raw);
+      let raw = await redisCommand(redisConfig, ['GET', userRedisKey]);
+      let record = parseStoredRecord(raw);
+
+      // Migrasi mulus dari key Cloud Sync versi PIN sebelumnya jika akun baru pertama kali sync
+      if (!record || !record.state) {
+        const legacyRaw = await redisCommand(redisConfig, ['GET', LEGACY_REDIS_KEY]);
+        const legacyRecord = parseStoredRecord(legacyRaw);
+        if (legacyRecord && legacyRecord.state) {
+          record = legacyRecord;
+          await redisCommand(
+            redisConfig,
+            ['SET', userRedisKey, JSON.stringify(Object.assign({}, legacyRecord, { owner: sessionUser.username }))]
+          );
+        }
+      }
+
       if (!record || !record.state) {
         return res.status(200).json({ ok: true, state: null, updatedAt: null });
       }
+
       return res.status(200).json({
         ok: true,
         state: record.state,
@@ -128,7 +210,7 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // POST: simpan state terbaru ke Upstash Redis
+    // POST: simpan state terbaru milik user ke Upstash Redis
     let body;
     try {
       body = await readRequestBody(req);
@@ -157,7 +239,7 @@ module.exports = async function handler(req, res) {
         : new Date().toISOString();
 
     if (!force) {
-      const existingRaw = await redisCommand(redisConfig, ['GET', REDIS_KEY]);
+      const existingRaw = await redisCommand(redisConfig, ['GET', userRedisKey]);
       const existing = parseStoredRecord(existingRaw);
       const existingTs = toTimestamp(existing && (existing.updatedAt || (existing.state && existing.state.lastUpdated)));
       const incomingTs = toTimestamp(incomingUpdatedAt);
@@ -176,11 +258,12 @@ module.exports = async function handler(req, res) {
     const storedRecord = {
       app: 'Pira OTW Itebeh',
       version: 2,
+      owner: sessionUser.username,
       updatedAt: incomingUpdatedAt,
       state: Object.assign({}, incomingState, { lastUpdated: incomingUpdatedAt })
     };
 
-    await redisCommand(redisConfig, ['SET', REDIS_KEY, JSON.stringify(storedRecord)]);
+    await redisCommand(redisConfig, ['SET', userRedisKey, JSON.stringify(storedRecord)]);
 
     return res.status(200).json({
       ok: true,
