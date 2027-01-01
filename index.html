@@ -12,6 +12,32 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/auth.css">
+  <style id="piraAuthBootGuard">
+    html.pira-auth-checking body,
+    html.pira-auth-locked body {
+      background-color: #d9cbe1 !important;
+      overflow: hidden !important;
+    }
+    html.pira-auth-checking body > *:not(#authGate),
+    html.pira-auth-locked body > *:not(#authGate) {
+      visibility: hidden !important;
+    }
+  </style>
+  <script>
+    (function () {
+      try {
+        var isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+        var isGuest = sessionStorage.getItem('pira-otw-itebeh:guest-mode') === '1';
+        var hasHint = Boolean(
+          localStorage.getItem('pira-otw-itebeh:auth-hint') ||
+          localStorage.getItem('pira-otw-itebeh:last-user')
+        );
+        if (isHttp && !isGuest && !hasHint) {
+          document.documentElement.classList.add('pira-auth-checking');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <script defer src="js/data.js"></script>
   <script defer src="js/question-bank.js"></script>
   <script defer src="js/storage.js"></script>
