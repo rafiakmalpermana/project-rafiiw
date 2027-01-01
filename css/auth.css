@@ -13,10 +13,13 @@ html.pira-auth-locked body {
   position: fixed;
   inset: 0;
   z-index: 9999;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
   padding: 20px 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: #d9cbe1;
   background-image:
     radial-gradient(circle at 16% 18%, rgba(247, 232, 200, 0.52) 0%, transparent 44%),
@@ -62,12 +65,13 @@ html.pira-auth-locked body {
 .auth-sparkle--3 { bottom: 18%; left: 18%; font-size: 13px; color: rgba(93, 143, 115, 0.32); }
 .auth-sparkle--4 { bottom: 14%; right: 14%; font-size: 20px; }
 
-/* Auth Stationery Card */
+/* Auth Stationery Card (margin: auto menjaga centering aman tanpa potong atas saat scroll) */
 .auth-card {
   position: relative;
   width: 100%;
   max-width: 432px;
-  padding: 26px 24px 22px;
+  margin: auto;
+  padding: 24px 24px 20px;
   background: rgba(249, 245, 252, 0.94);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -127,14 +131,14 @@ html.pira-auth-locked body {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 8px;
-  margin-bottom: 16px;
+  gap: 7px;
+  margin-bottom: 15px;
 }
 
 /* Monogram container — automatically adapts to match index.html logo 100% */
 .auth-monogram {
-  width: 56px;
-  height: 56px;
+  width: 54px;
+  height: 54px;
   border-radius: 16px;
   display: grid;
   place-items: center;
@@ -155,8 +159,8 @@ html.pira-auth-locked body {
 
 .auth-monogram.auth-monogram--native > svg,
 .auth-monogram.auth-monogram--native > img {
-  width: 56px !important;
-  height: 56px !important;
+  width: 54px !important;
+  height: 54px !important;
   display: block;
   filter: drop-shadow(0 6px 14px rgba(84, 57, 117, 0.22));
 }
@@ -185,7 +189,7 @@ html.pira-auth-locked body {
 .auth-title {
   margin: 0;
   font-family: var(--font-heading, 'Plus Jakarta Sans', 'Inter', sans-serif);
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--ink, #2f233a);
@@ -193,8 +197,8 @@ html.pira-auth-locked body {
 
 .auth-subtitle {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 12.8px;
+  line-height: 1.48;
   color: var(--muted, #625372);
   max-width: 330px;
 }
@@ -205,7 +209,7 @@ html.pira-auth-locked body {
   grid-template-columns: 1fr 1fr;
   gap: 4px;
   padding: 4px;
-  margin-bottom: 14px;
+  margin-bottom: 13px;
   border-radius: 14px;
   background: rgba(114, 86, 145, 0.1);
   border: 1px solid rgba(101, 75, 130, 0.16);
@@ -295,13 +299,23 @@ html.pira-auth-locked body {
 .auth-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
+}
+
+.auth-form--compact {
+  gap: 10px;
+}
+
+.auth-verify-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
 .auth-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .auth-label {
@@ -316,7 +330,7 @@ html.pira-auth-locked body {
 }
 
 .auth-helper {
-  margin: 0;
+  margin: 2px 0 0;
   font-size: 11px;
   line-height: 1.4;
   color: var(--muted, #625372);
@@ -330,8 +344,8 @@ html.pira-auth-locked body {
 
 .auth-input {
   width: 100%;
-  min-height: 44px;
-  padding: 10px 13px;
+  min-height: 42px;
+  padding: 9px 13px;
   border-radius: 12px;
   border: 1px solid var(--line, rgba(101, 75, 130, 0.26));
   background: rgba(255, 255, 255, 0.88);
@@ -390,11 +404,11 @@ html.pira-auth-locked body {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--purple-dark, #4b3662);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
@@ -406,13 +420,182 @@ html.pira-auth-locked body {
   background: rgba(101, 75, 130, 0.2);
 }
 
+/* ==========================================================================
+   Collapsible Drawers / Accordion ("Pilih yang ingin diubah")
+   ========================================================================== */
+.auth-drawers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auth-drawer {
+  border-radius: 14px;
+  border: 1px solid rgba(101, 75, 130, 0.2);
+  background: rgba(255, 255, 255, 0.62);
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.auth-drawer:hover {
+  border-color: rgba(127, 98, 181, 0.38);
+}
+
+.auth-drawer.is-open {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(127, 98, 181, 0.48);
+  box-shadow: 0 6px 18px rgba(69, 46, 94, 0.07);
+}
+
+.auth-drawer-trigger {
+  width: 100%;
+  min-height: 48px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ink, #2f233a);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-body, 'Inter', sans-serif);
+  transition: background-color 160ms ease-out;
+}
+
+.auth-drawer-trigger:hover {
+  background: rgba(155, 127, 224, 0.08);
+}
+
+.auth-drawer-trigger:focus-visible {
+  outline: 2px solid var(--purple, #7f62b5);
+  outline-offset: -2px;
+}
+
+.auth-drawer-lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.auth-drawer-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  background: var(--purple-soft, rgba(155, 127, 224, 0.16));
+  color: var(--purple-dark, #4b3662);
+  transition: background-color 180ms ease-out, color 180ms ease-out;
+}
+
+.auth-drawer.is-open .auth-drawer-icon {
+  background: rgba(127, 98, 181, 0.22);
+}
+
+.auth-drawer-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.auth-drawer-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink, #2f233a);
+  line-height: 1.25;
+}
+
+.auth-drawer-sub {
+  font-size: 11px;
+  color: var(--muted, #625372);
+  line-height: 1.25;
+}
+
+.auth-drawer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+}
+
+.auth-drawer-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(154, 198, 170, 0.3);
+  border: 1px solid rgba(74, 138, 102, 0.28);
+  color: #21573b;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.auth-drawer-badge[hidden] {
+  display: none !important;
+}
+
+.auth-drawer-chevron {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--muted, #625372);
+  transform: rotate(0deg);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease-out;
+}
+
+.auth-drawer.is-open .auth-drawer-chevron {
+  transform: rotate(180deg);
+  color: var(--purple-dark, #4b3662);
+}
+
+/* Smooth CSS Grid Accordion Trick (0fr <-> 1fr) */
+.auth-drawer-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 150ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 130ms ease-in;
+}
+
+.auth-drawer.is-open .auth-drawer-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease-out;
+}
+
+.auth-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.auth-drawer-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 12px 12px;
+  border-top: 1px dashed rgba(101, 75, 130, 0.16);
+  margin-top: 2px;
+  padding-top: 10px;
+}
+
 /* Validation, Info & Success Banners (Dusty Rose / Warm Butter / Sage) */
 .auth-alert {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   padding: 10px 12px;
-  margin-bottom: 12px;
+  margin-bottom: 11px;
   border-radius: 12px;
   font-size: 12.5px;
   line-height: 1.45;
@@ -441,7 +624,7 @@ html.pira-auth-locked body {
 /* Submit Button with Morph Loading State */
 .auth-submit-btn {
   width: 100%;
-  min-height: 44px;
+  min-height: 43px;
   justify-content: center;
   margin-top: 2px;
   font-weight: 700;
@@ -455,7 +638,7 @@ html.pira-auth-locked body {
 
 .auth-secondary-link {
   width: 100%;
-  min-height: 38px;
+  min-height: 36px;
   justify-content: center;
   font-size: 12.5px;
 }
@@ -464,7 +647,7 @@ html.pira-auth-locked body {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 14px 0 10px;
+  margin: 12px 0 9px;
   color: var(--muted, #625372);
   font-size: 11px;
 }
@@ -489,8 +672,8 @@ html.pira-auth-locked body {
 }
 
 .auth-quote {
-  margin: 14px 0 0;
-  padding-top: 12px;
+  margin: 12px 0 0;
+  padding-top: 10px;
   border-top: 1px dashed rgba(101, 75, 130, 0.2);
   text-align: center;
   font-size: 11.5px;
@@ -638,8 +821,11 @@ html.pira-auth-locked body {
 
 /* Mobile Responsive Refinements */
 @media (max-width: 768px) {
+  .auth-gate {
+    padding: 16px 12px;
+  }
   .auth-card {
-    padding: 22px 18px 18px;
+    padding: 20px 18px 18px;
     border-radius: 18px;
   }
   .pira-auth-header {
@@ -666,6 +852,12 @@ html.pira-auth-locked body {
   .auth-panel-pane,
   .auth-tab-btn,
   .auth-close-btn,
+  .auth-drawer,
+  .auth-drawer-trigger,
+  .auth-drawer-icon,
+  .auth-drawer-chevron,
+  .auth-drawer-body,
+  .auth-drawer.is-open .auth-drawer-body,
   .auth-input,
   .auth-toggle-pw,
   .auth-submit-btn,

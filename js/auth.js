@@ -2,6 +2,8 @@
   'use strict';
 
   const AUTH_ENDPOINT = '/api/auth';
+  const AUTH_HINT_KEY = 'pira-otw-itebeh:auth-hint';
+  const LAST_USER_KEY = 'pira-otw-itebeh:last-user';
   const GUEST_MODE_KEY = 'pira-otw-itebeh:guest-mode';
   const USERNAME_REGEX = /^[a-z0-9_.-]{3,24}$/;
 
@@ -47,6 +49,64 @@
     }
   }
 
+  function readAuthHint() {
+    if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.getAuthHint === 'function') {
+      return window.PiraStorage.sync.getAuthHint();
+    }
+    try {
+      const raw = localStorage.getItem(AUTH_HINT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.username === 'string' && parsed.username.trim()) {
+          const clean = parsed.username.trim().toLowerCase();
+          return {
+            username: clean,
+            displayName: (parsed.displayName && String(parsed.displayName).trim()) || clean
+          };
+        }
+      }
+      const fallback = (localStorage.getItem(LAST_USER_KEY) || '').trim().toLowerCase();
+      if (fallback) {
+        return {
+          username: fallback,
+          displayName: fallback.charAt(0).toUpperCase() + fallback.slice(1)
+        };
+      }
+    } catch (error) {
+      // ignore
+    }
+    return null;
+  }
+
+  function saveAuthHint(user) {
+    if (!user || !user.username) return;
+    if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.setAuthHint === 'function') {
+      window.PiraStorage.sync.setAuthHint(user);
+      return;
+    }
+    try {
+      const clean = String(user.username).trim().toLowerCase();
+      const displayName = (user.displayName && String(user.displayName).trim()) || clean;
+      localStorage.setItem(LAST_USER_KEY, clean);
+      localStorage.setItem(AUTH_HINT_KEY, JSON.stringify({ username: clean, displayName }));
+    } catch (error) {
+      // ignore
+    }
+  }
+
+  function clearAuthHint() {
+    if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.clearAuthHint === 'function') {
+      window.PiraStorage.sync.clearAuthHint();
+      return;
+    }
+    try {
+      localStorage.removeItem(AUTH_HINT_KEY);
+      localStorage.removeItem(LAST_USER_KEY);
+    } catch (error) {
+      // ignore
+    }
+  }
+
   function notifyUser(message, tone) {
     if (window.PiraApp && typeof window.PiraApp.notify === 'function') {
       window.PiraApp.notify(message, tone || 'info');
@@ -64,7 +124,7 @@
   function getFallbackMonogramSvg() {
     const gradId = `piraAuthFallbackGrad${++svgUniqueCounter}`;
     return `
-      <svg viewBox="0 0 64 64" width="56" height="56" fill="none" aria-hidden="true">
+      <svg viewBox="0 0 64 64" width="54" height="54" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="${gradId}" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#6d4f94"/>
@@ -200,17 +260,15 @@
           !isTransparentColor(parentStyle.backgroundColor))
       );
 
-      // Cek apakah SVG itu sendiri sudah memiliki shape latar (rect/circle)
       const svgHasOwnBackground = Boolean(
         cloned.querySelector(':scope > rect, :scope > circle, :scope > g > rect')
       );
 
       if (svgHasOwnBackground && !hasParentBg) {
         container.classList.add('auth-monogram--native');
-        cloned.setAttribute('width', '56');
-        cloned.setAttribute('height', '56');
+        cloned.setAttribute('width', '54');
+        cloned.setAttribute('height', '54');
       } else if (hasParentBg && parentStyle) {
-        // Salin persis gaya bingkai logo dari header index.html
         if (parentStyle.backgroundImage && parentStyle.backgroundImage !== 'none') {
           container.style.backgroundImage = parentStyle.backgroundImage;
         }
@@ -223,8 +281,8 @@
         if (parentStyle.color) container.style.color = parentStyle.color;
       } else {
         container.classList.add('auth-monogram--native');
-        cloned.setAttribute('width', '56');
-        cloned.setAttribute('height', '56');
+        cloned.setAttribute('width', '54');
+        cloned.setAttribute('height', '54');
       }
 
       container.appendChild(cloned);
@@ -253,8 +311,8 @@
           if (parsedSvg) {
             const cleanSvg = rewriteSvgIds(parsedSvg);
             cleanSvg.setAttribute('aria-hidden', 'true');
-            cleanSvg.setAttribute('width', '56');
-            cleanSvg.setAttribute('height', '56');
+            cleanSvg.setAttribute('width', '54');
+            cleanSvg.setAttribute('height', '54');
             container.classList.add('auth-monogram--native');
             container.appendChild(cleanSvg);
             return;
@@ -281,6 +339,18 @@
       return '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
     }
     return '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  }
+
+  function getChevronSvg() {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+  }
+
+  function getUserEditSvg() {
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>';
+  }
+
+  function getLockSvg() {
+    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
   }
 
   function bindPasswordToggle(toggleBtnId, inputId) {
@@ -311,7 +381,120 @@
   }
 
   // =========================================================================
-  // 1. MOUNT FULL-SCREEN AUTH GATE (Mode Pribadi: Masuk & Ubah Akun)
+  // COLLAPSIBLE DRAWER / ACCORDION HELPERS
+  // =========================================================================
+  const DRAWER_MAP = {
+    username: {
+      rootId: 'authDrawerUsername',
+      triggerId: 'authDrawerUsernameBtn',
+      panelId: 'authDrawerUsernamePanel',
+      badgeId: 'authDrawerUsernameBadge',
+      focusId: 'authNewUsernameInput'
+    },
+    password: {
+      rootId: 'authDrawerPassword',
+      triggerId: 'authDrawerPasswordBtn',
+      panelId: 'authDrawerPasswordPanel',
+      badgeId: 'authDrawerPasswordBadge',
+      focusId: 'authNewPasswordInput'
+    }
+  };
+
+  function setDrawerOpen(name, open, options) {
+    const cfg = DRAWER_MAP[name];
+    if (!cfg) return;
+    const opts = options || {};
+    const root = document.getElementById(cfg.rootId);
+    const trigger = document.getElementById(cfg.triggerId);
+    const panel = document.getElementById(cfg.panelId);
+    if (!root || !trigger || !panel) return;
+
+    const isOpen = Boolean(open);
+    root.classList.toggle('is-open', isOpen);
+    trigger.setAttribute('aria-expanded', String(isOpen));
+    panel.setAttribute('aria-hidden', String(!isOpen));
+
+    if ('inert' in panel) {
+      panel.inert = !isOpen;
+    } else {
+      if (isOpen) panel.removeAttribute('inert');
+      else panel.setAttribute('inert', '');
+    }
+
+    // Fallback aksesibilitas keyboard bila browser belum mendukung atribut inert
+    const focusables = panel.querySelectorAll('input, button, select, textarea, a[href]');
+    focusables.forEach((el) => {
+      if (isOpen) {
+        if (el.dataset.prevTabindex !== undefined) {
+          if (el.dataset.prevTabindex === '') el.removeAttribute('tabindex');
+          else el.setAttribute('tabindex', el.dataset.prevTabindex);
+          delete el.dataset.prevTabindex;
+        } else if (el.getAttribute('tabindex') === '-1') {
+          el.removeAttribute('tabindex');
+        }
+      } else {
+        if (el.dataset.prevTabindex === undefined) {
+          el.dataset.prevTabindex = el.getAttribute('tabindex') || '';
+        }
+        el.setAttribute('tabindex', '-1');
+      }
+    });
+
+    if (isOpen && opts.autoFocus) {
+      const curUserEl = document.getElementById('authCurrentUsernameInput');
+      const curPwEl = document.getElementById('authCurrentPasswordInput');
+      const verifiedFilled = Boolean(
+        curUserEl && curUserEl.value.trim() && curPwEl && curPwEl.value
+      );
+      if (opts.forceFocus || verifiedFilled) {
+        const focusEl = document.getElementById(cfg.focusId);
+        if (focusEl) {
+          window.setTimeout(() => focusEl.focus(), prefersReducedMotion() ? 0 : 90);
+        }
+      }
+    }
+  }
+
+  function toggleDrawer(name) {
+    const cfg = DRAWER_MAP[name];
+    if (!cfg) return;
+    const root = document.getElementById(cfg.rootId);
+    if (!root) return;
+    const nextOpen = !root.classList.contains('is-open');
+    setDrawerOpen(name, nextOpen, { autoFocus: true });
+  }
+
+  function updateDrawerBadges() {
+    const newUserEl = document.getElementById('authNewUsernameInput');
+    const newPwEl = document.getElementById('authNewPasswordInput');
+    const confirmPwEl = document.getElementById('authConfirmPasswordInput');
+    const userBadge = document.getElementById('authDrawerUsernameBadge');
+    const pwBadge = document.getElementById('authDrawerPasswordBadge');
+
+    if (userBadge) {
+      userBadge.hidden = !(newUserEl && newUserEl.value.trim().length > 0);
+    }
+    if (pwBadge) {
+      const hasPw = Boolean(
+        (newPwEl && newPwEl.value.length > 0) ||
+        (confirmPwEl && confirmPwEl.value.length > 0)
+      );
+      pwBadge.hidden = !hasPw;
+    }
+  }
+
+  function resetAllDrawers() {
+    setDrawerOpen('username', false);
+    setDrawerOpen('password', false);
+    const newUserEl = document.getElementById('authNewUsernameInput');
+    if (newUserEl) newUserEl.value = '';
+    resetPasswordField('authNewPasswordInput', 'authToggleNewPwBtn');
+    resetPasswordField('authConfirmPasswordInput', 'authToggleConfirmPwBtn');
+    updateDrawerBadges();
+  }
+
+  // =========================================================================
+  // 1. MOUNT FULL-SCREEN AUTH GATE (Mode Pribadi: Masuk & Ubah Akun Laci Lipat)
   // =========================================================================
   function mountAuthGate() {
     const existing = document.getElementById('authGate');
@@ -344,12 +527,12 @@
           <p class="auth-subtitle" id="authGateSubtitle">Masuk untuk menyinkronkan progres belajarmu menuju ITB di HP dan laptop.</p>
         </div>
 
-        <div class="auth-checking-box" id="authCheckingBox">
+        <div class="auth-checking-box" id="authCheckingBox" hidden>
           <span class="auth-spinner" aria-hidden="true"></span>
           <span>Memeriksa sesi login...</span>
         </div>
 
-        <div id="authFormContainer" hidden>
+        <div id="authFormContainer">
           <div class="auth-tabs" id="authModeTabs" role="tablist" aria-label="Mode akses akun">
             <button class="auth-tab-btn is-active" id="authTabLogin" type="button" role="tab" aria-selected="true" aria-controls="authLoginPane">Masuk</button>
             <button class="auth-tab-btn" id="authTabUpdate" type="button" role="tab" aria-selected="false" aria-controls="authUpdatePane">Ubah Akun</button>
@@ -412,106 +595,180 @@
             </div>
           </div>
 
-          <!-- PANE 2: UBAH USERNAME & PASSWORD -->
+          <!-- PANE 2: UBAH AKUN (KONSEP LACI LIPAT / COLLAPSIBLE DRAWER) -->
           <div class="auth-panel-pane" id="authUpdatePane" role="tabpanel" aria-labelledby="authTabUpdate" hidden>
-            <form class="auth-form" id="authUpdateForm" novalidate>
-              <div class="auth-field">
-                <label class="auth-label" for="authCurrentUsernameInput">Username saat ini</label>
-                <div class="auth-input-wrap">
-                  <input
-                    class="auth-input"
-                    id="authCurrentUsernameInput"
-                    name="currentUsername"
-                    type="text"
-                    autocomplete="username"
-                    autocapitalize="none"
-                    spellcheck="false"
-                    placeholder="Username aktif sekarang..."
-                    required
-                  >
+            <form class="auth-form auth-form--compact" id="authUpdateForm" novalidate>
+              <div class="auth-verify-group">
+                <div class="auth-field">
+                  <label class="auth-label" for="authCurrentUsernameInput">Username saat ini</label>
+                  <div class="auth-input-wrap">
+                    <input
+                      class="auth-input"
+                      id="authCurrentUsernameInput"
+                      name="currentUsername"
+                      type="text"
+                      autocomplete="username"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      placeholder="Username aktif sekarang..."
+                      required
+                    >
+                  </div>
+                </div>
+
+                <div class="auth-field">
+                  <label class="auth-label" for="authCurrentPasswordInput">Password saat ini</label>
+                  <div class="auth-input-wrap">
+                    <input
+                      class="auth-input auth-input--password"
+                      id="authCurrentPasswordInput"
+                      name="currentPassword"
+                      type="password"
+                      autocomplete="current-password"
+                      placeholder="Masukkan password saat ini..."
+                      required
+                    >
+                    <button
+                      class="auth-toggle-pw"
+                      id="authToggleCurrentPwBtn"
+                      type="button"
+                      aria-label="Tampilkan password"
+                      aria-pressed="false"
+                    >${getEyeSvg(false)}</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="auth-field">
-                <label class="auth-label" for="authCurrentPasswordInput">Password saat ini</label>
-                <div class="auth-input-wrap">
-                  <input
-                    class="auth-input auth-input--password"
-                    id="authCurrentPasswordInput"
-                    name="currentPassword"
-                    type="password"
-                    autocomplete="current-password"
-                    placeholder="Masukkan password saat ini..."
-                    required
-                  >
+              <div class="auth-section-sep"><span>Pilih yang ingin diubah</span></div>
+
+              <div class="auth-drawers">
+                <!-- LACI 1: UBAH USERNAME -->
+                <div class="auth-drawer" id="authDrawerUsername" data-drawer="username">
                   <button
-                    class="auth-toggle-pw"
-                    id="authToggleCurrentPwBtn"
+                    class="auth-drawer-trigger"
+                    id="authDrawerUsernameBtn"
                     type="button"
-                    aria-label="Tampilkan password"
-                    aria-pressed="false"
-                  >${getEyeSvg(false)}</button>
-                </div>
-              </div>
-
-              <div class="auth-section-sep"><span>Kredensial Baru</span></div>
-
-              <div class="auth-field">
-                <label class="auth-label" for="authNewUsernameInput">Username baru <span class="auth-label-opt">(opsional)</span></label>
-                <div class="auth-input-wrap">
-                  <input
-                    class="auth-input"
-                    id="authNewUsernameInput"
-                    name="newUsername"
-                    type="text"
-                    autocomplete="off"
-                    autocapitalize="none"
-                    spellcheck="false"
-                    placeholder="Kosongkan jika tidak ganti username"
+                    aria-expanded="false"
+                    aria-controls="authDrawerUsernamePanel"
                   >
-                </div>
-                <p class="auth-helper">3–24 karakter: huruf kecil, angka, titik (.), garis bawah (_), atau strip (-). Progres cloud otomatis ikut pindah.</p>
-              </div>
-
-              <div class="auth-field">
-                <label class="auth-label" for="authNewPasswordInput">Password baru <span class="auth-label-opt">(opsional)</span></label>
-                <div class="auth-input-wrap">
-                  <input
-                    class="auth-input auth-input--password"
-                    id="authNewPasswordInput"
-                    name="newPassword"
-                    type="password"
-                    autocomplete="new-password"
-                    placeholder="Minimal 6 karakter"
+                    <span class="auth-drawer-lead">
+                      <span class="auth-drawer-icon" aria-hidden="true">${getUserEditSvg()}</span>
+                      <span class="auth-drawer-text">
+                        <span class="auth-drawer-title">Ubah Username</span>
+                        <span class="auth-drawer-sub">Ganti username login</span>
+                      </span>
+                    </span>
+                    <span class="auth-drawer-meta">
+                      <span class="auth-drawer-badge" id="authDrawerUsernameBadge" hidden>Diubah</span>
+                      <span class="auth-drawer-chevron" aria-hidden="true">${getChevronSvg()}</span>
+                    </span>
+                  </button>
+                  <div
+                    class="auth-drawer-body"
+                    id="authDrawerUsernamePanel"
+                    role="region"
+                    aria-labelledby="authDrawerUsernameBtn"
+                    aria-hidden="true"
+                    inert
                   >
+                    <div class="auth-drawer-inner">
+                      <div class="auth-drawer-content">
+                        <div class="auth-field">
+                          <label class="auth-label" for="authNewUsernameInput">Username baru</label>
+                          <div class="auth-input-wrap">
+                            <input
+                              class="auth-input"
+                              id="authNewUsernameInput"
+                              name="newUsername"
+                              type="text"
+                              autocomplete="off"
+                              autocapitalize="none"
+                              spellcheck="false"
+                              placeholder="Masukkan username baru..."
+                            >
+                          </div>
+                          <p class="auth-helper">3–24 karakter: a-z, 0-9, ., _, -. Progres cloud ikut pindah.</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- LACI 2: UBAH PASSWORD -->
+                <div class="auth-drawer" id="authDrawerPassword" data-drawer="password">
                   <button
-                    class="auth-toggle-pw"
-                    id="authToggleNewPwBtn"
+                    class="auth-drawer-trigger"
+                    id="authDrawerPasswordBtn"
                     type="button"
-                    aria-label="Tampilkan password"
-                    aria-pressed="false"
-                  >${getEyeSvg(false)}</button>
-                </div>
-              </div>
-
-              <div class="auth-field">
-                <label class="auth-label" for="authConfirmPasswordInput">Konfirmasi password baru</label>
-                <div class="auth-input-wrap">
-                  <input
-                    class="auth-input auth-input--password"
-                    id="authConfirmPasswordInput"
-                    name="confirmPassword"
-                    type="password"
-                    autocomplete="new-password"
-                    placeholder="Ulangi password baru..."
+                    aria-expanded="false"
+                    aria-controls="authDrawerPasswordPanel"
                   >
-                  <button
-                    class="auth-toggle-pw"
-                    id="authToggleConfirmPwBtn"
-                    type="button"
-                    aria-label="Tampilkan password"
-                    aria-pressed="false"
-                  >${getEyeSvg(false)}</button>
+                    <span class="auth-drawer-lead">
+                      <span class="auth-drawer-icon" aria-hidden="true">${getLockSvg()}</span>
+                      <span class="auth-drawer-text">
+                        <span class="auth-drawer-title">Ubah Password</span>
+                        <span class="auth-drawer-sub">Buat kata sandi baru</span>
+                      </span>
+                    </span>
+                    <span class="auth-drawer-meta">
+                      <span class="auth-drawer-badge" id="authDrawerPasswordBadge" hidden>Diubah</span>
+                      <span class="auth-drawer-chevron" aria-hidden="true">${getChevronSvg()}</span>
+                    </span>
+                  </button>
+                  <div
+                    class="auth-drawer-body"
+                    id="authDrawerPasswordPanel"
+                    role="region"
+                    aria-labelledby="authDrawerPasswordBtn"
+                    aria-hidden="true"
+                    inert
+                  >
+                    <div class="auth-drawer-inner">
+                      <div class="auth-drawer-content">
+                        <div class="auth-field">
+                          <label class="auth-label" for="authNewPasswordInput">Password baru</label>
+                          <div class="auth-input-wrap">
+                            <input
+                              class="auth-input auth-input--password"
+                              id="authNewPasswordInput"
+                              name="newPassword"
+                              type="password"
+                              autocomplete="new-password"
+                              placeholder="Minimal 6 karakter"
+                            >
+                            <button
+                              class="auth-toggle-pw"
+                              id="authToggleNewPwBtn"
+                              type="button"
+                              aria-label="Tampilkan password"
+                              aria-pressed="false"
+                            >${getEyeSvg(false)}</button>
+                          </div>
+                        </div>
+
+                        <div class="auth-field">
+                          <label class="auth-label" for="authConfirmPasswordInput">Konfirmasi password baru</label>
+                          <div class="auth-input-wrap">
+                            <input
+                              class="auth-input auth-input--password"
+                              id="authConfirmPasswordInput"
+                              name="confirmPassword"
+                              type="password"
+                              autocomplete="new-password"
+                              placeholder="Ulangi password baru..."
+                            >
+                            <button
+                              class="auth-toggle-pw"
+                              id="authToggleConfirmPwBtn"
+                              type="button"
+                              aria-label="Tampilkan password"
+                              aria-pressed="false"
+                            >${getEyeSvg(false)}</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -532,6 +789,8 @@
 
     document.body.appendChild(gate);
     syncMonogramWithIndex(document.getElementById('authBrandMonogram'));
+    setDrawerOpen('username', false);
+    setDrawerOpen('password', false);
     bindAuthGateEvents();
     return gate;
   }
@@ -584,7 +843,6 @@
     if (loginPane) loginPane.hidden = isUpdate;
     if (updatePane) updatePane.hidden = !isUpdate;
 
-    // Jika dibuka dari 07 / Data & Backup saat user sudah login, tampilkan langsung mode Ubah Akun + tombol Tutup
     if (tabsWrap) tabsWrap.hidden = Boolean(allowModalClose && currentUser);
     if (guestWrap) guestWrap.hidden = Boolean(currentUser);
 
@@ -594,7 +852,7 @@
 
     if (subtitle) {
       subtitle.textContent = isUpdate
-        ? 'Verifikasi akun saat ini untuk memperbarui username atau password dengan aman.'
+        ? 'Verifikasi akun saat ini, lalu pilih bagian yang ingin diperbarui.'
         : 'Masuk untuk menyinkronkan progres belajarmu menuju ITB di HP dan laptop.';
     }
 
@@ -622,6 +880,16 @@
     }
   }
 
+  function revealDashboardWithoutGate() {
+    document.documentElement.classList.remove('pira-auth-checking');
+    document.documentElement.classList.remove('pira-auth-locked');
+    const gate = document.getElementById('authGate');
+    if (gate) {
+      gate.hidden = true;
+      gate.classList.remove('is-visible', 'is-leaving');
+    }
+  }
+
   function openGate(options) {
     const opts = options || {};
     const gate = mountAuthGate();
@@ -630,12 +898,14 @@
       closeTimer = null;
     }
 
-    // Pastikan monogram selalu sinkron dengan header index.html terbaru
     syncMonogramWithIndex(document.getElementById('authBrandMonogram'));
 
     allowModalClose = Boolean(opts.allowClose && currentUser);
     const closeBtn = document.getElementById('authCloseBtn');
     if (closeBtn) closeBtn.hidden = !allowModalClose;
+
+    // Pastikan kedua laci selalu rapi tertutup saat jendela baru dibuka
+    resetAllDrawers();
 
     setCheckingView(Boolean(opts.checking));
     setAuthMode(opts.mode || 'login', { preserveAlert: true, skipFocus: true });
@@ -661,11 +931,9 @@
     document.documentElement.classList.remove('pira-auth-locked');
     if (!gate || gate.hidden) return;
 
-    // Bersihkan semua input password setiap kali modal ditutup
     resetPasswordField('authPasswordInput', 'authTogglePasswordBtn');
     resetPasswordField('authCurrentPasswordInput', 'authToggleCurrentPwBtn');
-    resetPasswordField('authNewPasswordInput', 'authToggleNewPwBtn');
-    resetPasswordField('authConfirmPasswordInput', 'authToggleConfirmPwBtn');
+    resetAllDrawers();
 
     gate.classList.remove('is-visible');
     gate.classList.add('is-leaving');
@@ -692,11 +960,27 @@
     const guestBtn = document.getElementById('authGuestBtn');
     const loginForm = document.getElementById('authLoginForm');
     const updateForm = document.getElementById('authUpdateForm');
+    const userDrawerBtn = document.getElementById('authDrawerUsernameBtn');
+    const pwDrawerBtn = document.getElementById('authDrawerPasswordBtn');
+    const newUserEl = document.getElementById('authNewUsernameInput');
+    const newPwEl = document.getElementById('authNewPasswordInput');
+    const confirmPwEl = document.getElementById('authConfirmPasswordInput');
 
     bindPasswordToggle('authTogglePasswordBtn', 'authPasswordInput');
     bindPasswordToggle('authToggleCurrentPwBtn', 'authCurrentPasswordInput');
     bindPasswordToggle('authToggleNewPwBtn', 'authNewPasswordInput');
     bindPasswordToggle('authToggleConfirmPwBtn', 'authConfirmPasswordInput');
+
+    if (userDrawerBtn) {
+      userDrawerBtn.addEventListener('click', () => toggleDrawer('username'));
+    }
+    if (pwDrawerBtn) {
+      pwDrawerBtn.addEventListener('click', () => toggleDrawer('password'));
+    }
+
+    if (newUserEl) newUserEl.addEventListener('input', updateDrawerBadges);
+    if (newPwEl) newPwEl.addEventListener('input', updateDrawerBadges);
+    if (confirmPwEl) confirmPwEl.addEventListener('input', updateDrawerBadges);
 
     if (loginTab) {
       loginTab.addEventListener('click', () => setAuthMode('login'));
@@ -736,6 +1020,7 @@
       guestBtn.addEventListener('click', () => {
         isGuestMode = true;
         currentUser = null;
+        clearAuthHint();
         writeGuestFlag(true);
         if (window.PiraStorage && window.PiraStorage.sync) {
           window.PiraStorage.sync.clearAuthenticatedUser({ skipUiRefresh: false });
@@ -803,6 +1088,8 @@
           currentUser = data.user;
           isGuestMode = false;
           writeGuestFlag(false);
+          saveAuthHint(currentUser);
+
           if (userInput) userInput.value = '';
           resetPasswordField('authPasswordInput', 'authTogglePasswordBtn');
 
@@ -838,15 +1125,15 @@
 
         const curUserEl = document.getElementById('authCurrentUsernameInput');
         const curPwEl = document.getElementById('authCurrentPasswordInput');
-        const newUserEl = document.getElementById('authNewUsernameInput');
-        const newPwEl = document.getElementById('authNewPasswordInput');
-        const confirmPwEl = document.getElementById('authConfirmPasswordInput');
+        const newUserInput = document.getElementById('authNewUsernameInput');
+        const newPwInput = document.getElementById('authNewPasswordInput');
+        const confirmPwInput = document.getElementById('authConfirmPasswordInput');
 
         const currentUsername = curUserEl ? curUserEl.value.trim().toLowerCase() : '';
         const currentPassword = curPwEl ? curPwEl.value : '';
-        const newUsername = newUserEl ? newUserEl.value.trim().toLowerCase() : '';
-        const newPassword = newPwEl ? newPwEl.value : '';
-        const confirmPassword = confirmPwEl ? confirmPwEl.value : '';
+        const newUsername = newUserInput ? newUserInput.value.trim().toLowerCase() : '';
+        const newPassword = newPwInput ? newPwInput.value : '';
+        const confirmPassword = confirmPwInput ? confirmPwInput.value : '';
 
         if (!currentUsername) {
           showAuthAlert('Username saat ini wajib diisi.');
@@ -864,34 +1151,38 @@
 
         if (newUsername && !USERNAME_REGEX.test(newUsername)) {
           showAuthAlert('Username baru harus 3–24 karakter dan hanya boleh huruf kecil, angka, titik (.), garis bawah (_), atau strip (-).');
-          if (newUserEl) newUserEl.focus();
+          setDrawerOpen('username', true, { autoFocus: true, forceFocus: true });
           return;
         }
 
         if (!wantsUsernameChange && !wantsPasswordChange) {
           if (newUsername && newUsername === currentUsername) {
-            showAuthAlert('Username baru sama dengan username saat ini. Isi username berbeda atau isi password baru.');
+            showAuthAlert('Username baru sama dengan username saat ini. Isi username berbeda atau buka laci Ubah Password.');
+            setDrawerOpen('username', true, { autoFocus: true, forceFocus: true });
           } else {
-            showAuthAlert('Isi minimal username baru atau password baru untuk menyimpan perubahan.');
+            showAuthAlert('Buka laci Ubah Username atau Ubah Password di atas lalu isi perubahan yang diinginkan.');
+            if (userDrawerBtn) userDrawerBtn.focus();
           }
-          if (newUserEl) newUserEl.focus();
           return;
         }
 
         if (wantsPasswordChange) {
           if (newPassword.length < 6) {
             showAuthAlert('Password baru minimal 6 karakter.');
-            if (newPwEl) newPwEl.focus();
+            setDrawerOpen('password', true, { autoFocus: true, forceFocus: true });
             return;
           }
           if (newPassword !== confirmPassword) {
             showAuthAlert('Konfirmasi password baru tidak cocok.');
-            if (confirmPwEl) confirmPwEl.focus();
+            setDrawerOpen('password', true);
+            if (confirmPwInput) {
+              window.setTimeout(() => confirmPwInput.focus(), prefersReducedMotion() ? 0 : 90);
+            }
             return;
           }
           if (!wantsUsernameChange && newPassword === currentPassword) {
             showAuthAlert('Password baru tidak boleh sama dengan password saat ini.');
-            if (newPwEl) newPwEl.focus();
+            setDrawerOpen('password', true, { autoFocus: true, forceFocus: true });
             return;
           }
         }
@@ -936,14 +1227,11 @@
             return;
           }
 
-          // Reset seluruh input password & username baru agar tidak tertinggal di DOM
+          // Tutup & bersihkan kedua laci + seluruh input password
           resetPasswordField('authCurrentPasswordInput', 'authToggleCurrentPwBtn');
-          resetPasswordField('authNewPasswordInput', 'authToggleNewPwBtn');
-          resetPasswordField('authConfirmPasswordInput', 'authToggleConfirmPwBtn');
-          if (newUserEl) newUserEl.value = '';
+          resetAllDrawers();
           if (curUserEl) curUserEl.value = '';
 
-          // Migrasi progres localStorage jika username berubah
           if (
             data.usernameChanged &&
             data.user &&
@@ -965,6 +1253,7 @@
 
           if (keepSession && data.authenticated && data.user) {
             currentUser = data.user;
+            saveAuthHint(currentUser);
             renderHeaderAccount();
             renderCloudSyncCard();
             showAuthAlert(
@@ -974,7 +1263,7 @@
             notifyUser(`${changedLabel} berhasil diperbarui.`, 'success');
             if (curUserEl) curUserEl.value = currentUser.username;
           } else {
-            // Kembali ke tab Masuk dengan username baru sudah terisi & banner sukses sage
+            clearAuthHint();
             const loginUserEl = document.getElementById('authUsernameInput');
             if (loginUserEl && data.user && data.user.username) {
               loginUserEl.value = data.user.username;
@@ -1198,7 +1487,7 @@
   }
 
   // =========================================================================
-  // 4. LOGOUT & INITIAL SESSION CHECK
+  // 4. LOGOUT & OPTIMISTIC SILENT SESSION CHECK (ZERO FLASH ON RELOAD)
   // =========================================================================
   async function logout() {
     if (canUseNetworkAuth()) {
@@ -1217,6 +1506,7 @@
 
     currentUser = null;
     isGuestMode = false;
+    clearAuthHint();
     writeGuestFlag(false);
 
     if (window.PiraStorage && window.PiraStorage.sync) {
@@ -1227,6 +1517,21 @@
     renderCloudSyncCard();
     notifyUser('Kamu telah keluar dari akun.', 'info');
     openGate({ checking: false, mode: 'login' });
+  }
+
+  function handleExpiredOptimisticSession(reasonMessage) {
+    currentUser = null;
+    clearAuthHint();
+    if (window.PiraStorage && window.PiraStorage.sync) {
+      window.PiraStorage.sync.clearAuthenticatedUser({ skipUiRefresh: false });
+    }
+    renderHeaderAccount();
+    renderCloudSyncCard();
+    openGate({
+      checking: false,
+      mode: 'login',
+      reason: reasonMessage || 'Sesi login berakhir. Silakan masuk kembali.'
+    });
   }
 
   async function checkSessionOnBoot() {
@@ -1243,7 +1548,7 @@
 
     if (!canUseNetworkAuth()) {
       isGuestMode = true;
-      closeGate();
+      revealDashboardWithoutGate();
       renderHeaderAccount();
       renderCloudSyncCard();
       return;
@@ -1251,15 +1556,88 @@
 
     if (readGuestFlag()) {
       isGuestMode = true;
-      closeGate();
+      revealDashboardWithoutGate();
       renderHeaderAccount();
       renderCloudSyncCard();
       return;
     }
 
-    // Tampilkan overlay pengecekan sesi agar bebas FOUC
-    openGate({ checking: true, mode: 'login' });
+    const authHint = readAuthHint();
 
+    // KONDISI 1: OPTIMISTIC LOGGED-IN (Ada auth-hint -> langsung tampil dashboard tanpa flash!)
+    if (authHint && authHint.username) {
+      currentUser = {
+        username: authHint.username,
+        displayName: authHint.displayName || authHint.username
+      };
+      isGuestMode = false;
+      revealDashboardWithoutGate();
+      renderHeaderAccount();
+      renderCloudSyncCard();
+
+      // Verifikasi cookie sesi diam-diam di belakang layar
+      try {
+        const response = await fetch(AUTH_ENDPOINT, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store'
+        });
+
+        if (response.status === 404) {
+          if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.markOffline === 'function') {
+            window.PiraStorage.sync.markOffline('Server lokal aktif (Cloud Sync hanya berjalan di Vercel).');
+          }
+          renderHeaderAccount();
+          renderCloudSyncCard();
+          return;
+        }
+
+        if (response.status === 401) {
+          handleExpiredOptimisticSession('Sesi login berakhir. Silakan masuk kembali.');
+          return;
+        }
+
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+          if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.markOffline === 'function') {
+            window.PiraStorage.sync.markOffline((data && data.error) || 'Server login sedang tidak dapat dijangkau. Menggunakan data lokal.');
+          }
+          renderHeaderAccount();
+          renderCloudSyncCard();
+          return;
+        }
+
+        if (data && data.authenticated && data.user) {
+          currentUser = data.user;
+          saveAuthHint(currentUser);
+          renderHeaderAccount();
+          renderCloudSyncCard();
+
+          if (window.PiraStorage && window.PiraStorage.sync) {
+            await window.PiraStorage.sync.setAuthenticatedUser(currentUser, {
+              fromLogin: false,
+              silent: true
+            });
+          }
+          return;
+        }
+
+        // Server mengonfirmasi sesi sudah tidak aktif (expired / password baru diubah dari perangkat lain)
+        handleExpiredOptimisticSession('Sesi login berakhir. Silakan masuk kembali.');
+      } catch (error) {
+        // Offline / jaringan putus -> tetap biarkan user memakai aplikasi local-first
+        if (window.PiraStorage && window.PiraStorage.sync && typeof window.PiraStorage.sync.markOffline === 'function') {
+          window.PiraStorage.sync.markOffline('Sedang offline. Progres aman di lokal & akan sinkron otomatis saat online.');
+        }
+        renderHeaderAccount();
+        renderCloudSyncCard();
+      }
+      return;
+    }
+
+    // KONDISI 2: BELUM ADA AUTH-HINT (Pengunjung baru / sudah logout)
+    // Background #d9cbe1 dijaga bersih oleh pira-auth-checking tanpa memperlihatkan dashboard
     try {
       const response = await fetch(AUTH_ENDPOINT, {
         method: 'GET',
@@ -1296,7 +1674,8 @@
         currentUser = data.user;
         isGuestMode = false;
         writeGuestFlag(false);
-        closeGate();
+        saveAuthHint(currentUser);
+        revealDashboardWithoutGate();
         renderHeaderAccount();
         renderCloudSyncCard();
 
@@ -1309,7 +1688,7 @@
         return;
       }
 
-      // Belum login -> tampilkan form Masuk
+      // Belum login -> langsung tampilkan form Masuk tanpa spinner
       openGate({ checking: false, mode: 'login' });
       renderHeaderAccount();
       renderCloudSyncCard();
@@ -1330,6 +1709,7 @@
     closeGate,
     logout,
     setMode: setAuthMode,
+    toggleDrawer,
     getUser: () => (currentUser ? Object.assign({}, currentUser) : null),
     isGuest: () => isGuestMode
   };

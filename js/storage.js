@@ -4,6 +4,7 @@
   const BASE_STORAGE_KEY = 'pira-otw-itebeh:v2';
   const LEGACY_KEY = 'utbk2027-runbook-v1';
   const LAST_USER_KEY = 'pira-otw-itebeh:last-user';
+  const AUTH_HINT_KEY = 'pira-otw-itebeh:auth-hint';
   const GUEST_MODE_KEY = 'pira-otw-itebeh:guest-mode';
   const SYNC_FLASH_KEY = 'pira-otw-itebeh:sync-flash';
   const SYNC_FORCE_PUSH_KEY = 'pira-otw-itebeh:sync-force-push';
@@ -81,6 +82,45 @@
   function getUserStorageKey(username) {
     const clean = sanitizeUsername(username);
     return clean ? `${BASE_STORAGE_KEY}:${clean}` : `${BASE_STORAGE_KEY}:guest`;
+  }
+
+  function readAuthHint() {
+    const raw = readStoredValue(AUTH_HINT_KEY);
+    if (raw) {
+      const parsed = safeJson(raw, null);
+      const clean = sanitizeUsername(parsed && parsed.username);
+      if (clean) {
+        const displayName =
+          typeof parsed.displayName === 'string' && parsed.displayName.trim()
+            ? parsed.displayName.trim()
+            : clean.charAt(0).toUpperCase() + clean.slice(1);
+        return { username: clean, displayName };
+      }
+    }
+    const fallbackUser = sanitizeUsername(readStoredValue(LAST_USER_KEY));
+    if (fallbackUser) {
+      return {
+        username: fallbackUser,
+        displayName: fallbackUser.charAt(0).toUpperCase() + fallbackUser.slice(1)
+      };
+    }
+    return null;
+  }
+
+  function writeAuthHint(user) {
+    const clean = sanitizeUsername(user && user.username);
+    if (!clean) return false;
+    const displayName =
+      typeof user.displayName === 'string' && user.displayName.trim()
+        ? user.displayName.trim()
+        : clean.charAt(0).toUpperCase() + clean.slice(1);
+    writeStoredValue(LAST_USER_KEY, clean);
+    return writeStoredValue(AUTH_HINT_KEY, JSON.stringify({ username: clean, displayName }));
+  }
+
+  function clearAuthHint() {
+    removeStoredValue(AUTH_HINT_KEY);
+    removeStoredValue(LAST_USER_KEY);
   }
 
   function migrateLegacy() {
@@ -250,7 +290,8 @@
   }
 
   // Isolasi localStorage per akun (tetap kompatibel dengan smoke-test.js)
-  const initialLastUser = sanitizeUsername(readStoredValue(LAST_USER_KEY));
+  const initialHint = readAuthHint();
+  const initialLastUser = initialHint ? initialHint.username : '';
   let activeUser = null;
   let activeStorageKey = initialLastUser
     ? getUserStorageKey(initialLastUser)
@@ -498,7 +539,7 @@
 
       if (res.status === 401) {
         activeUser = null;
-        removeStoredValue(LAST_USER_KEY);
+        clearAuthHint();
         setSyncState('error', 'Sesi login berakhir. Silakan masuk kembali untuk melanjutkan sinkronisasi.');
         notifyUser('Sesi login kedaluwarsa. Silakan masuk kembali.', 'warning');
         if (window.PiraAuth && typeof window.PiraAuth.openGate === 'function') {
@@ -559,7 +600,7 @@
 
       if (res.status === 401) {
         activeUser = null;
-        removeStoredValue(LAST_USER_KEY);
+        clearAuthHint();
         const msg = (res.data && res.data.error) || 'Sesi login berakhir.';
         setSyncState('error', msg);
         if (!opts.silent) notifyUser(msg, 'warning');
@@ -628,7 +669,7 @@
       username: cleanUsername,
       displayName: (user && user.displayName) || cleanUsername
     };
-    writeStoredValue(LAST_USER_KEY, cleanUsername);
+    writeAuthHint(activeUser);
 
     const nextKey = getUserStorageKey(cleanUsername);
     if (activeStorageKey !== nextKey) {
@@ -684,8 +725,20 @@
       }
     }
 
-    if (readStoredValue(LAST_USER_KEY) === oldClean || (activeUser && activeUser.username === oldClean)) {
-      writeStoredValue(LAST_USER_KEY, newClean);
+    const existingHint = readAuthHint();
+    if (
+      (existingHint && existingHint.username === oldClean) ||
+      readStoredValue(LAST_USER_KEY) === oldClean ||
+      (activeUser && activeUser.username === oldClean)
+    ) {
+      writeAuthHint({
+        username: newClean,
+        displayName:
+          nextDisplayName ||
+          (activeUser && activeUser.displayName) ||
+          (existingHint && existingHint.displayName) ||
+          newClean
+      });
     }
 
     if (activeUser && (!oldClean || activeUser.username === oldClean || activeUser.username === newClean)) {
@@ -711,7 +764,7 @@
     }
     syncMeta.pendingPush = false;
     activeUser = null;
-    removeStoredValue(LAST_USER_KEY);
+    clearAuthHint();
     removeStoredValue(SYNC_FORCE_PUSH_KEY);
 
     const prevState = state;
@@ -745,8 +798,12 @@
       }
     })();
 
-    // Cegah FOUC sebelum status sesi selesai dicek
-    if (!isGuestSession && document.documentElement) {
+    const hasAuthHint = Boolean(readAuthHint());
+
+    // Optimistic Session Boot:
+    // Jika sudah ada auth-hint (pernah login) atau mode tamu, langsung tampilkan dashboard
+    // tanpa kedipan layar masuk. Hanya sembunyikan dashboard jika pengunjung baru / sudah logout.
+    if (!isGuestSession && !hasAuthHint && document.documentElement) {
       document.documentElement.classList.add('pira-auth-checking');
       if (!document.getElementById('piraAuthBootGuard')) {
         const bootStyle = document.createElement('style');
@@ -909,6 +966,12 @@
       isEnabled: isSyncEnabled,
       getUser: () => (activeUser ? Object.assign({}, activeUser) : null),
       getStatus: () => Object.assign({}, syncMeta),
+      getAuthHint: readAuthHint,
+      setAuthHint: writeAuthHint,
+      clearAuthHint,
+      markOffline: (message) => {
+        setSyncState('offline', message || 'Sedang offline. Menggunakan data lokal di perangkat ini.');
+      },
       setAuthenticatedUser,
       migrateLocalUsername,
       clearAuthenticatedUser,
